@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+# book folders made while testing (they hold transcripts, keys never: keys live in the credential store)
+books/
+*.part
+cookies*.txt

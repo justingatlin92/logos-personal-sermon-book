@@ -1,0 +1,405 @@
+"""The steps after transcription: pre-pass, review sheet, edits and metadata (paid), the book, captions.
+
+Every paid step shows its estimate first and stops before total spending (spend.json) would pass the budget.
+"""
+from __future__ import annotations
+
+import csv
+import re
+from collections import Counter, defaultdict
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from . import bible, book, captions, llm, prompts, textutil
+from .project import Project, read_json, write_json
+
+DIRECT_MAX = 20   # this many requests or fewer are sent straight away; more go through the Batch API (half price)
+
+
+# --- What goes in the book ------------------------------------------------------------------------------------------
+
+REVIEW_COLS = ["include", "date", "title", "passage", "service_type", "minutes", "source", "speaker", "tags", "gap",
+               "note", "id", "given_title"]
+
+
+def read_review(project: Project) -> dict[str, dict]:
+    f = project.root / "review.csv"
+    if not f.exists():
+        return {}
+    with open(f, encoding="utf-8-sig", newline="") as fh:
+        return {r["id"]: r for r in csv.DictReader(fh) if r.get("id")}
+
+
+def _passage_key(pre: dict) -> str:
+    ps = book.primary_passages(pre)
+    return f"{ps[0]['book']} {ps[0]['chapter']}" if ps else ""
+
+
+def write_review(project: Project, log=print) -> dict[str, dict]:
+    """review.csv: one row per transcribed recording with a pre-pass. New rows are filled in from the pre-pass
+    (include = yes for an ordinary sermon); rows already there keep what the user wrote."""
+    s, catalog, old = project.settings, project.catalog, read_review(project)
+    rows, by_day = {}, defaultdict(list)
+    for sid, item in catalog.items():
+        pre, t = project.pre(sid), project.transcript(sid)
+        if item.get("skip") or not pre or not t:
+            continue
+        day = book.service_date(item, s)
+        auto = {"include": "yes" if pre["service_type"] == "sermon" else "no", "date": day.isoformat(), "title": "",
+                "passage": "; ".join(book.passages(pre)), "service_type": pre["service_type"],
+                "minutes": str(item.get("minutes") or ""), "source": t["kind"], "speaker": "", "tags": "", "gap": "",
+                "note": "", "id": sid, "given_title": item["title"]}
+        keep = {k: v for k, v in old.get(sid, {}).items() if k in ("include", "title", "speaker", "tags", "gap", "note")}
+        rows[sid] = {**auto, **keep}
+        if sid not in old:
+            by_day[(day, _passage_key(pre))].append(sid)
+    # The same sermon from two sources (the feed and YouTube): keep the better transcript
+    rank = {"whisper": 3, "caption file": 2, "text file": 2, "youtube captions": 1}
+    dups = 0
+    for (day, passage), ids in by_day.items():
+        if len(ids) < 2 or not passage:
+            continue
+        ids.sort(key=lambda i: (rank.get(rows[i]["source"], 0), len(project.transcript(i)["text"])), reverse=True)
+        for other in ids[1:]:
+            rows[other]["include"] = "no"
+            rows[other]["note"] = f"same day and passage as {ids[0]}"
+            dups += 1
+    out = sorted(rows.values(), key=lambda r: (r["date"], r["id"]))
+    with open(project.root / "review.csv", "w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=REVIEW_COLS)
+        w.writeheader()
+        w.writerows(out)
+    inc = sum(1 for r in out if r["include"].strip().lower() in ("yes", "y", "1", "x"))
+    log(f"review.csv: {len(out)} recordings, {inc} included" + (f", {dups} duplicates left out" if dups else "")
+        + ". Change include, title, speaker, tags or gap there and run again.")
+    return {r["id"]: r for r in out}
+
+
+def included(project: Project) -> dict[str, dict]:
+    review = read_review(project) or write_review(project, log=lambda *_: None)
+    return {sid: r for sid, r in review.items() if r["include"].strip().lower() in ("yes", "y", "1", "x")}
+
+
+# --- Shared request pieces --------------------------------------------------------------------------------------------
+
+def _php_passages(pre: dict) -> list[str]:
+    """As the original prompts wrote them: "Luke 1:57-57"."""
+    return [f"{p['book']} {p['chapter']}:{p['verse_start']}-{p['verse_end']}" for p in book.primary_passages(pre)]
+
+
+def sermon_text(project: Project, sid: str, row: dict) -> tuple[str, dict] | None:
+    r = book.sermon_text(project, sid)
+    if not r:
+        return None
+    text, trim = r
+    gap = (row.get("gap") or "").strip().lower()
+    if gap == "start":
+        text = f"{book.GAP_NOTE}\n\n{text}"
+    elif gap == "end":
+        text = f"{text}\n\n{book.GAP_NOTE}"
+    return text, trim
+
+
+def _budget_ok(project: Project, est: float, budget: float, log) -> bool:
+    spent = llm.Spend(project).total
+    if spent + est > budget:
+        log(f"Stopping: ~${est:.2f} more would pass the ${budget:.2f} budget (spent so far ${spent:.2f}). "
+            "Raise it with --budget or \"budget\" in settings.json.")
+        return False
+    return True
+
+
+def _send(project: Project, reqs: list[llm.Req], handle, direct: bool | None, log) -> None:
+    if direct is None:
+        direct = len(reqs) <= DIRECT_MAX
+    if direct:
+        llm.run_direct(project, reqs, handle)
+    else:
+        llm.submit_batches(project, reqs, log)
+        llm.collect_batches(project, handle, log)
+
+
+# --- Pre-pass ---------------------------------------------------------------------------------------------------------
+
+def prepass(project: Project, budget: float, estimate_only: bool = False, direct: bool | None = None, log=print) -> None:
+    s, catalog = project.settings, project.catalog
+
+    handle = results(project, log)
+    if not estimate_only:
+        llm.collect_batches(project, handle, log)   # batches left open by an interrupted run
+    reqs, est = [], 0.0
+    for sid, item in catalog.items():
+        t = project.transcript(sid)
+        if item.get("skip") or not t or not t.get("text") or project.pre(sid):
+            continue
+        user = prompts.pre_user(item, t["text"], s["church"])
+        reqs.append(llm.Req(f"p{len(reqs)}", prompts.PRE_SYSTEM, user, s["model"], "low", 4000, prompts.pre_schema(),
+                            {"kind": "pre", "id": sid}))
+        est += llm.estimate(s["model"], len(user) + len(prompts.PRE_SYSTEM), 400)
+    if not reqs:
+        log("Pre-pass: nothing to do")
+        return
+    send_direct = direct if direct is not None else len(reqs) <= DIRECT_MAX
+    cost = est * (2 if send_direct else 1)
+    log(f"Pre-pass: {len(reqs)} transcripts, ~${cost:.2f}" + (" (sent directly)" if send_direct else " at batch prices"))
+    if estimate_only or not _budget_ok(project, cost, budget, log):
+        return
+    _send(project, reqs, handle, send_direct, log)
+    write_review(project, log)
+
+
+# --- Edits and metadata ----------------------------------------------------------------------------------------------
+
+def _meta_user(project: Project, item: dict, pre: dict, text: str) -> str:
+    s = project.settings
+    day = book.service_date(item, s)
+    when = f"Preached: {day.strftime('%A')}, {day.strftime('%B')} {day.day}, {day.year}"
+    if item.get("source") == "youtube" and "T" in item.get("date", ""):
+        up = datetime.fromisoformat(item["date"].replace("Z", "+00:00")).astimezone(ZoneInfo(s["timezone"]))
+        when += (f" (YouTube upload {up.strftime('%A')} {up.strftime('%I:%M %p').lstrip('0')} local time; "
+                 "livestreams start with the service)")
+    return prompts.meta_user(item["title"], when, _php_passages(pre), item.get("church") or s["church"], text)
+
+
+def _store_meta(project: Project, sid: str, data: dict) -> None:
+    keep = ("title", "series", "speaker", "topics", "service", "occasions")
+    write_json(project.path("meta", f"{sid}.json"), {k: data[k] for k in keep if k in data})
+
+
+def results(project: Project, log=print):
+    """One handler for every kind of result (pre, edit, meta), so a batch collected by any step is stored."""
+    texts: dict[str, str | None] = {}
+    review: dict[str, dict] = {}
+
+    def text_of(sid: str) -> str | None:
+        if sid not in texts:
+            if not review:
+                review.update(read_review(project))
+            st = sermon_text(project, sid, review.get(sid, {})) if project.pre(sid) else None
+            texts[sid] = st[0] if st else None
+        return texts[sid]
+
+    def handle(tag: dict, res) -> None:
+        if res is None:
+            return   # asked again next round
+        kind, sid = tag.get("kind"), tag.get("id", "")
+        if kind == "edit":
+            text = text_of(sid)
+            pieces = book.piece_map(text) if text else {}
+            if tag.get("md5") not in pieces:
+                return   # the transcript changed since the request was made
+            path = project.path("edits", f"{sid}.json")
+            cache = read_json(path, {})
+            book.store_attempt(cache, pieces[tag["md5"]], res.text.strip(), res.stop)
+            write_json(path, cache)
+            return
+        try:
+            data = res.json()
+        except ValueError:
+            log(f"  {sid}: the {kind} answer was not JSON; asked again next run")
+            return
+        if kind == "pre" and isinstance(data, dict) and "service_type" in data:
+            write_json(project.path("pre", f"{sid}.json"), data)
+        elif kind == "meta" and isinstance(data, dict) and "title" in data:
+            _store_meta(project, sid, data)
+
+    return handle
+
+
+def edit(project: Project, budget: float, estimate_only: bool = False, direct: bool | None = None,
+         rounds: int = 4, log=print) -> bool:
+    """Edit every included sermon and get its metadata, in rounds (a part that fails the word check is asked
+    again, then in halves). Returns True when everything is done."""
+    s, catalog = project.settings, project.catalog
+    tr = project.translation()
+    sys_edit, sys_meta = prompts.edit_system(tr), prompts.meta_system(s["services"])
+    meta_schema = prompts.meta_schema(s["services"], s["occasions"])
+    handle = results(project, log)
+    work = {}
+    for sid, row in included(project).items():
+        item, pre = catalog.get(sid), project.pre(sid)
+        st = sermon_text(project, sid, row) if item and pre else None
+        if not st:
+            continue
+        work[sid] = (item, pre, st[0])
+    if not estimate_only:
+        llm.collect_batches(project, handle, log)   # batches left open by an interrupted run
+
+    avg_out = llm.Spend(project).average_out("edit", 7000)
+    for rnd in range(1, rounds + 1):
+        reqs, est, n_edit, n_meta = [], 0.0, 0, 0
+        for sid, (item, pre, text) in work.items():
+            if not project.meta(sid):
+                user = _meta_user(project, item, pre, text)
+                reqs.append(llm.Req(f"m{len(reqs)}", sys_meta, user, s["model"], "low", 4000, meta_schema,
+                                    {"kind": "meta", "id": sid}))
+                est += llm.estimate(s["model"], len(user) + len(sys_meta), 300)
+                n_meta += 1
+            for piece, before in book.edit_walk(project, sid, text)["pending"]:
+                user = prompts.edit_user(item["title"], _php_passages(pre), piece, before)
+                reqs.append(llm.Req(f"e{len(reqs)}", sys_edit, user, s["model"], s["edit_effort"], 16000, None,
+                                    {"kind": "edit", "id": sid, "md5": textutil.md5(piece)}))
+                est += llm.estimate(s["model"], len(user) + len(sys_edit), avg_out * textutil.blen(piece) / textutil.CHUNK)
+                n_edit += 1
+        if not reqs:
+            log("Everything is edited.")
+            return True
+        send_direct = direct if direct is not None else len(reqs) <= DIRECT_MAX
+        cost = est * (2 if send_direct else 1)
+        log(f"Round {rnd}: {n_edit} parts to edit, {n_meta} metadata requests: ~${cost:.2f}"
+            + (" (sent directly)" if send_direct else " at batch prices"))
+        if estimate_only:
+            log(f"Allow about 15% more for parts redone after failing the word check (~${cost * 1.15:.2f} in all).")
+            return False
+        if not _budget_ok(project, cost, budget, log):
+            return False
+        _send(project, reqs, handle, send_direct, log)
+    log(f"Stopped after {rounds} rounds; run again to finish what is left.")
+    return False
+
+
+# --- The book ---------------------------------------------------------------------------------------------------------
+
+def _tag_list(s: str) -> list[str]:
+    return [t.strip() for t in re.split(r"[;,]", s or "") if t.strip()]
+
+
+def build(project: Project, log=print) -> Path | None:
+    s, catalog = project.settings, project.catalog
+    tr, rules = project.translation(), book.series_rules(project)
+    built, report, not_ready = [], f"# {s['book_title']}\n\n", 0
+    for sid, row in included(project).items():
+        item, pre = catalog.get(sid), project.pre(sid)
+        st = sermon_text(project, sid, row) if item and pre else None
+        meta = project.meta(sid)
+        w = book.edit_walk(project, sid, st[0]) if st else None
+        if not w or w["text"] is None or not meta:
+            not_ready += 1
+            continue
+        text = st[0]
+        paras, quotes = book.paragraphs(w["text"], tr)
+        day = book.service_date(item, s)
+        series = book.series(rules, pre, day, meta.get("series", ""), item, meta)
+        passages = book.passages(pre)
+        title = (row.get("title") or "").strip() or meta.get("title", "").strip() \
+            or textutil.display_title(book.sermon_title(item, pre))
+        speaker = (row.get("speaker") or "").strip() or book.speaker(meta.get("speaker", ""), s["pastor"])
+        tags = [x for x in [meta.get("service", "")] if x not in ("", "Other")] + list(meta.get("occasions") or [])
+        tags = list(dict.fromkeys(tags + _tag_list(row.get("tags", ""))))
+        if series and series not in bible.BOOKS:
+            tags.append(series)
+        built.append({"id": sid, "item": item, "title": title, "date": day, "series": series or "Other sermons",
+                      "passages": passages, "topics": meta.get("topics") or [], "speaker": speaker,
+                      "venue": item.get("church") or s["church"], "paras": paras, "tags": tags})
+        t = project.transcript(sid)
+        report += (f"## {title}\n\n- **Id:** {sid}; given title \"{item['title']}\"\n"
+                   f"- **Date:** {day.isoformat()}; **Series:** {series or '—'}; **Speaker:** {speaker}\n"
+                   f"- **Passages:** {'; '.join(passages)}; **Topics:** {'; '.join(meta.get('topics') or [])}"
+                   f"; **Tags:** {'; '.join(tags) or '—'}\n"
+                   f"- **Text:** {t['kind']}, {textutil.blen(text):,} chars, {len(paras)} paragraphs\n"
+                   "- **Word check per part** (words kept / words new):\n")
+        for p in w["rows"]:
+            report += (f"  - part {p['part']}: {100 * p['kept']:.1f}% kept, {100 * p['added']:.1f}% new, longest run "
+                       f"dropped {p['drop_run']} / added {p['add_run']} words"
+                       + (" (second try)" if p.get("tries", 0) > 1 else "")
+                       + (f" (split in two; {p['halves_ok']} of 2 halves passed)" if p.get("split") else "")
+                       + ("" if p["ok"] else " — **some text left as transcribed**") + "\n")
+        report += f"- **Quotations** (✓ checked against the {tr.abbrev} and set apart; ✗ not confirmed, left in the text):\n"
+        for q in quotes:
+            bare = len(q["text"].split()) >= 25 and not re.search(r"[,.;:!?]", q["text"][:-2])
+            short = q["text"] if len(q["text"]) <= 110 else q["text"][:109] + "…"
+            report += f"  - {'✓' if q['ok'] else '✗'} {q['ref']}: {short}" + (" — **unpunctuated**" if bare else "") + "\n"
+        report += "\n"
+    if not_ready:
+        log(f"{not_ready} included sermon(s) not edited yet (run edit first); left out of this build")
+    if not built:
+        log("Nothing to build.")
+        return None
+
+    count = Counter(b["series"] for b in built)
+    for b in built:   # a series with one sermon in the book is no series
+        if b["series"] != "Other sermons" and count[b["series"]] == 1:
+            b["tags"] = [x for x in b["tags"] if x != b["series"]]
+            b["series"] = "Other sermons"
+    built.sort(key=lambda b: (b["date"], b["id"]))
+    groups: dict[str, list[dict]] = {}
+    for b in built:
+        groups.setdefault(b["series"], []).append(b)
+
+    def fmt(d: date) -> str:
+        return f"{d.strftime('%B')} {d.day}, {d.year}"
+
+    doc, preview = book.Docx(), ""
+    for name, lst in groups.items():
+        span = lst[0]["date"].strftime("%B %Y") + (f" – {lst[-1]['date'].strftime('%B %Y')}" if len(lst) > 1 else "")
+        doc.heading(f"{name} ({span})", 1)
+        preview += f"# {name} ({span})\n\n"
+        for b in lst:
+            doc.heading(b["title"], 2, f"[[@Bible:{b['passages'][0]}]]" if b["passages"] else "")
+            doc.table([("Sermon File Type", "Sermon"), ("Passages", "; ".join(b["passages"])),
+                       ("Topics", "; ".join(b["topics"])), ("Tags", "; ".join(b["tags"])), ("Date", fmt(b["date"])),
+                       ("Speakers", b["speaker"]), ("Venues", b["venue"])])
+            item, links = b["item"], []
+            if item.get("video"):
+                doc.link("Video: ", item["video"], item["video"])
+                links.append(f"**Video:** {item['video']}")
+            audio = item.get("link") or item.get("url")
+            if audio and item.get("source") == "feed":
+                doc.link("Audio: ", "Listen to the sermon", audio)
+                links.append(f"**Audio:** [Listen to the sermon]({audio})")
+            preview += (f"## {b['title']}\n\n*{fmt(b['date'])} · {'; '.join(b['passages'])} · Topics: {'; '.join(b['topics'])}"
+                        f" · Tags: {'; '.join(b['tags'])}*\n\n" + ("  \n".join(links) + "\n\n" if links else ""))
+            for p in b["paras"]:
+                if p["type"] == "quote":
+                    doc.quote(p["text"], p["ref"])
+                    preview += f"> {p['text']} **[{p['ref']}]**\n\n"
+                else:
+                    doc.para(p["text"])
+                    preview += f"{p['text']}\n\n"
+    name = re.sub(r'[<>:"/\\|?*]+', "", s["book_title"]).strip() or "Sermons"
+    out = project.path("output", f"{name}.docx")
+    size = doc.save(out)
+    project.path("output", "preview.md").write_text(preview, encoding="utf-8")
+    project.path("output", "report.md").write_text(report, encoding="utf-8")
+    log(f"{out.name}: {len(built)} sermons in {len(groups)} series, {size // 1024:,} KB\n"
+        f"  {out}\n  preview: {project.root / 'output' / 'preview.md'}\n  report:  {project.root / 'output' / 'report.md'}\n"
+        f"Spending so far: ${llm.Spend(project).total:.2f}")
+    return out
+
+
+# --- Captions ---------------------------------------------------------------------------------------------------------
+
+def make_captions(project: Project, log=print) -> int:
+    """captions/{id}.srt and .vtt for every edited sermon whose transcript has timings."""
+    n = skipped = 0
+    for sid, row in included(project).items():
+        t = project.transcript(sid)
+        st = sermon_text(project, sid, row) if project.pre(sid) else None
+        if not t or not st or not t.get("segments"):
+            skipped += 1
+            continue
+        w = book.edit_walk(project, sid, st[0])
+        if w["text"] is None:
+            skipped += 1
+            continue
+        toks = captions.timed_tokens(t, st[1], w["segments"])
+        cs = captions.cues(toks, t["segments"][-1]["end"])
+        project.path("captions", f"{sid}.srt").write_text(captions.srt(cs), encoding="utf-8")
+        project.path("captions", f"{sid}.vtt").write_text(captions.vtt(cs), encoding="utf-8")
+        n += 1
+    log(f"Captions: {n} written to {project.root / 'captions'}" + (f"; {skipped} without timings or edits" if skipped else ""))
+    return n
+
+
+# --- Status -----------------------------------------------------------------------------------------------------------
+
+def status(project: Project, log=print) -> None:
+    c = project.catalog
+    live = [i for i in c.values() if not i.get("skip")]
+    tx = [i for i in live if (project.root / "transcripts" / f"{i['id']}.json").exists()]
+    pre = [i for i in tx if (project.root / "pre" / f"{i['id']}.json").exists()]
+    inc = included(project) if pre else {}
+    meta = [i for i in inc if project.meta(i)]
+    log(f"Catalog: {len(c)} recordings ({len(c) - len(live)} skipped)\nTranscribed: {len(tx)}\nPre-pass: {len(pre)}\n"
+        f"In the book (review.csv): {len(inc)}\nWith metadata: {len(meta)}\nSpent: ${llm.Spend(project).total:.2f}")

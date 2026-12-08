@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sermon-book"
+version = "0.1.0"
+description = "Build a Logos Personal Book from a church's sermons: Whisper transcripts, careful AI editing, checked Scripture quotations."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=2.18",
+    "keyring>=25",
+    "mutagen>=1.47",
+    "yt-dlp>=2025.1",
+    "av>=14",
+    "tzdata; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+faster-whisper = ["faster-whisper>=1.1"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+sermonbook = "sermonbook.cli:main"
+
+[tool.setuptools]
+packages = ["sermonbook", "sermonbook.data"]
+
+[tool.setuptools.package-data]
+"sermonbook.data" = ["*.json.gz"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
