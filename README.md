@@ -79,6 +79,7 @@ You can run each step on its own:
 | `build` | writes the .docx, preview and report | no |
 | `captions` | writes `captions\<id>.srt` and `.vtt` | no |
 | `status` | how far along the book is | no |
+| `cleanup` | lists, then with `--yes` removes, the Whisper downloads and the book's downloaded audio | no |
 
 The paid steps take `--estimate` to show the cost without spending anything. They also take:
 
@@ -147,21 +148,22 @@ Verses are fetched only to check a quotation. They are never stored, and never w
 
 ## Whisper
 
-There is nothing to install. The first time the tool transcribes, it downloads Whisper (whisper.cpp) and its model, once, into `%LOCALAPPDATA%\sermon-book\whisper`. Every book uses the same copy.
+There is nothing to install. Transcription uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) with the large-v3-turbo model. The first time the tool transcribes, it downloads what it needs, once, into `%LOCALAPPDATA%\sermon-book`. Every book uses the same copy.
 
-- **With an NVIDIA graphics card:** the GPU build of whisper.cpp (about 700 MB, CUDA included) and the model (about 575 MB). An hour of audio takes a few minutes. If the GPU build won't run (an old driver, say), the tool switches to the CPU build by itself.
-- **Without one:** the CPU build (8 MB) and the same model. An hour of audio takes roughly as long as the recording, so a big archive is an overnight job.
+- **With an NVIDIA graphics card:** the model (about 1.6 GB) and NVIDIA's CUDA libraries (about 1 GB to download, 2 GB unpacked). An hour of audio takes about 4 minutes on a GTX 1660, and less on newer cards. If the card won't work (an old driver, say), the tool switches to the CPU by itself.
+- **Without one:** the model only. On the CPU, an hour of audio takes roughly as long as the recording, so a big archive is an overnight job.
 
 To download ahead of time, run `sermonbook setup`. Audio is decoded with PyAV, so ffmpeg isn't needed.
 
-**On a Mac or Linux:** install whisper.cpp yourself (`brew install whisper-cpp` on a Mac); the model is still downloaded for you.
+**When the book is finished,** run `sermonbook cleanup` to see what the downloads take up, then `sermonbook cleanup --yes` to remove them, together with any audio the book downloaded. Transcripts and the book are kept. If you transcribe again later, Whisper is downloaded again.
 
-**Your own Whisper:**
+**Settings** (`whisper` in settings.json):
 
-- To use a whisper.cpp you already have, set `whisper.binary` (path to `whisper-cli`) and `whisper.model` (a ggml model file) in settings.json.
-- To use faster-whisper, which suits NVIDIA cards:
-  1. Run `pip install -e .[faster-whisper] nvidia-cublas-cu12 nvidia-cudnn-cu12==9.*`.
-  2. In `whisper`, set `"engine": "faster-whisper"`, `"model": "large-v3-turbo"`, `"device": "cuda"` and `"compute_type": "int8_float16"`.
+- `device`: `auto`, `cuda` or `cpu`.
+- `compute_type`: leave it blank for `int8_float16` on the card and `int8` on the CPU. `float16` is several times slower on consumer cards.
+- `model`: another faster-whisper model name, such as `small.en` for a slow computer. Expect more misheard words.
+
+**whisper.cpp instead:** on a Mac, [whisper.cpp](https://github.com/ggml-org/whisper.cpp) can use Apple's graphics. Install it (`brew install whisper-cpp`) and set `"engine": "whisper.cpp"`; its model is downloaded for you. To use a whisper.cpp you already have, also set `whisper.binary` (the path to `whisper-cli`) and `whisper.model` (a ggml model file).
 
 ## YouTube: faster, but a worse book
 

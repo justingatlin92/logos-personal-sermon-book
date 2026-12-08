@@ -185,15 +185,15 @@ def whisper_cpp(audio: Path, w: dict, log=print) -> list[dict]:
     """whisper.cpp, downloaded on first use when settings don't name one. If the NVIDIA build fails (an old
     driver), the CPU build is used from then on."""
     from . import whisper_setup
-    exe, model = whisper_setup.ensure(w, log)
+    exe, model = whisper_setup.ensure_cpp(w, log)
     try:
         return _run_whisper_cpp(exe, model, audio, w)
     except RuntimeError as e:
-        if not whisper_setup.is_auto_gpu(exe):
+        if not whisper_setup.is_auto_gpu_cpp(exe):
             raise
         log(f"  The NVIDIA build of whisper.cpp failed ({str(e)[:200]}); switching to the CPU build")
         whisper_setup.gpu_failed()
-        exe, model = whisper_setup.ensure(w, log, cpu_only=True)
+        exe, model = whisper_setup.ensure_cpp(w, log)
         return _run_whisper_cpp(exe, model, audio, w)
 
 
@@ -216,37 +216,45 @@ def _run_whisper_cpp(exe: str, model: str, audio: Path, w: dict) -> list[dict]:
             for x in data.get("transcription", [])]
 
 
-_FW = {}
+_FW: dict = {}
 
 
-def _cuda_dlls() -> None:
-    """On Windows, CUDA's cuBLAS and cuDNN come from pip packages (nvidia-cublas-cu12, nvidia-cudnn-cu12) whose
-    DLL folders are not on the search path: add them."""
-    import glob
-    import sys
-    if os.name != "nt":
-        return
-    for root in {sys.prefix, sys.base_prefix}:
-        for bin_dir in glob.glob(str(Path(root) / "Lib" / "site-packages" / "nvidia" / "*" / "bin")):
-            os.add_dll_directory(bin_dir)
-            os.environ["PATH"] = bin_dir + os.pathsep + os.environ["PATH"]
-
-
-def faster_whisper(audio: Path, w: dict) -> list[dict]:
-    _cuda_dlls()
+def _fw_model(name: str, w: dict, log, cpu: bool = False):
     from faster_whisper import WhisperModel
-    name = w.get("model") or "large-v3-turbo"
-    if name not in _FW:
-        device = w.get("device", "auto")
-        # int8 weights with float16 math: several times faster than float16 on consumer cards (GTX 16xx, RTX)
-        compute = w.get("compute_type") or ("int8_float16" if device in ("cuda", "auto") else "int8")
+    from . import whisper_setup
+    dev, compute = ("cpu", "int8") if cpu else whisper_setup.device(w, log)
+    key = (name, dev)
+    if key not in _FW:
+        if not whisper_setup.model_present(name):
+            log(f"Downloading the Whisper model {name} (about 1.6 GB); this happens once")
+        kw = {"cpu_threads": os.cpu_count() or 4} if dev == "cpu" else {}
         try:
-            _FW[name] = WhisperModel(name, device=device, compute_type=compute)
+            _FW[key] = WhisperModel(name, device=dev, compute_type=compute, download_root=str(whisper_setup.model_dir()), **kw)
         except ValueError:   # a compute type this device can't do
-            _FW[name] = WhisperModel(name, device=device, compute_type="default")
-    segments, _ = _FW[name].transcribe(str(audio), language="en", beam_size=5, vad_filter=True,
+            _FW[key] = WhisperModel(name, device=dev, compute_type="default", download_root=str(whisper_setup.model_dir()), **kw)
+    return _FW[key]
+
+
+def faster_whisper(audio: Path, w: dict, log=print) -> list[dict]:
+    """faster-whisper: on the NVIDIA card when there is one (its libraries downloaded on first use), else the CPU.
+    If the card fails, the CPU is used from then on."""
+    from . import whisper_setup
+    name = w.get("model") or whisper_setup.FW_MODEL
+
+    def run(model):
+        segments, _ = model.transcribe(str(audio), language="en", beam_size=5, vad_filter=True,
                                        condition_on_previous_text=False, initial_prompt=w.get("prompt") or None)
-    return [{"start": round(s.start, 3), "end": round(s.end, 3), "text": s.text} for s in segments]
+        return [{"start": round(s.start, 3), "end": round(s.end, 3), "text": s.text} for s in segments]
+
+    model = _fw_model(name, w, log)
+    try:
+        return run(model)
+    except RuntimeError as e:   # CUDA libraries that won't load, an old driver, too little graphics memory
+        if model.model.device != "cuda":
+            raise
+        log(f"  The graphics card failed ({str(e)[:200]}); using the CPU from now on (slower)")
+        whisper_setup.gpu_failed()
+        return run(_fw_model(name, w, log, cpu=True))
 
 
 # --- The step -------------------------------------------------------------------------------------------------------
@@ -272,7 +280,7 @@ def transcribe_one(project: Project, item: dict) -> dict:
     info = youtube_info(project, item["id"]) if item["source"] == "youtube" else None
     audio = audio_file(project, item)
     t0 = time.time()
-    segs = faster_whisper(audio, w) if w["engine"] == "faster-whisper" else whisper_cpp(audio, w)
+    segs = whisper_cpp(audio, w) if w["engine"] == "whisper.cpp" else faster_whisper(audio, w)
     out = {"kind": "whisper", "engine": w["engine"], "model": Path(w.get("model") or "").name,
            "seconds": round(time.time() - t0), "text": joined(segs), "segments": segs}
     if info:

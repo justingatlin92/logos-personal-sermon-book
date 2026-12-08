@@ -39,9 +39,11 @@ DEFAULTS = {
     "model": "claude-haiku-5-5",
     "edit_effort": "medium",
     "whisper": {
-        "engine": "whisper.cpp",           # whisper.cpp | faster-whisper | none
-        "binary": "",                      # whisper-cli.exe (whisper.cpp)
-        "model": "",                       # ggml model file (whisper.cpp) or model name (faster-whisper)
+        "engine": "faster-whisper",        # faster-whisper | whisper.cpp | none
+        "model": "large-v3-turbo",         # faster-whisper model name (whisper.cpp: a ggml file; blank = downloaded)
+        "device": "auto",                  # auto (the NVIDIA card if there is one) | cuda | cpu
+        "compute_type": "",                # blank: int8_float16 on the card, int8 on the CPU
+        "binary": "",                      # whisper.cpp only: whisper-cli (blank = downloaded)
         "prompt": "A sermon at a church. Scripture readings such as Romans 8:28, 1 Corinthians 13:4-7, "
                   "Psalm 23, and John 3:16. Amen.",
         "keep_audio": False,

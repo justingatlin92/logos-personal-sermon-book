@@ -1,10 +1,14 @@
-"""Whisper without setup: the first transcription downloads whisper.cpp and a model, once, for every book.
+"""Whisper without setup: what the first transcription downloads, once, for every book, and how to remove it.
 
-Windows: the whisper.cpp release build for an NVIDIA card (about 700 MB, CUDA included) when the computer has one,
-else the CPU build (8 MB); plus the model ggml-large-v3-turbo-q5_0.bin (about 575 MB). They go in
-%LOCALAPPDATA%\\sermon-book\\whisper. On a Mac or Linux, whisper-cli comes from the system (Homebrew:
-`brew install whisper-cpp`); the model is downloaded the same way.
-Settings whisper.binary and whisper.model, when filled in, are used instead.
+Everything goes in one folder, %LOCALAPPDATA%\\sermon-book (Windows) or ~/.local/share/sermon-book:
+
+    models\\        the Whisper model (faster-whisper's large-v3-turbo, about 1.6 GB)
+    cuda\\          NVIDIA's cuBLAS, cuDNN and NVRTC libraries, only on a computer with an NVIDIA card (about 1 GB
+                   to download, 2 GB unpacked), taken from NVIDIA's packages on PyPI
+    whisper.cpp\\   only when settings choose the whisper.cpp engine
+    installed.json what is there, and whether the graphics card failed (then the CPU is used from then on)
+
+`cleanup()` removes it all; the next transcription downloads it again.
 """
 from __future__ import annotations
 
@@ -19,17 +23,31 @@ from pathlib import Path
 
 from .project import read_json, write_json
 
-MODEL = "ggml-large-v3-turbo-q5_0.bin"
-MODEL_URL = f"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{MODEL}"
-RELEASES = "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=10"
 UA = {"User-Agent": "sermon-book"}
+
+# faster-whisper's model, by name (downloaded from Hugging Face by faster-whisper itself)
+FW_MODEL = "large-v3-turbo"
+# The CUDA libraries ctranslate2 4.x needs on Windows (CUDA 12, cuDNN 9), pinned to versions known to work
+CUDA_WHEELS = {"nvidia-cublas-cu12": "12.9.2.10", "nvidia-cudnn-cu12": "9.28.1.4", "nvidia-cuda-nvrtc-cu12": "12.9.86"}
+# whisper.cpp (optional engine)
+GGML_MODEL = "ggml-large-v3-turbo-q5_0.bin"
+GGML_URL = f"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{GGML_MODEL}"
+RELEASES = "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=10"
 
 
 def tools_dir() -> Path:
     base = os.environ.get("LOCALAPPDATA") if os.name == "nt" else None
-    d = Path(base) / "sermon-book" / "whisper" if base else Path.home() / ".local" / "share" / "sermon-book" / "whisper"
+    d = Path(base) / "sermon-book" if base else Path.home() / ".local" / "share" / "sermon-book"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def _state() -> dict:
+    return read_json(tools_dir() / "installed.json", {})
+
+
+def _set_state(**kv) -> None:
+    write_json(tools_dir() / "installed.json", {**_state(), **kv})
 
 
 def has_nvidia() -> bool:
@@ -54,14 +72,76 @@ def _download(url: str, dst: Path, what: str, log) -> Path:
                 break
             f.write(b)
             done += len(b)
-            if total:
-                pct = done * 100 // total
-                if pct // 10 != shown:
-                    shown = pct // 10
-                    log(f"  {what}: {pct}% of {total // 1048576} MB")
+            if total and done * 10 // total != shown:
+                shown = done * 10 // total
+                log(f"  {what}: {done * 100 // total}% of {total // 1048576} MB")
     os.replace(tmp, dst)
     return dst
 
+
+# --- faster-whisper (the default engine) ------------------------------------------------------------------------------
+
+def model_dir() -> Path:
+    d = tools_dir() / "models"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def _wheel_url(package: str, version: str) -> str:
+    with urllib.request.urlopen(urllib.request.Request(f"https://pypi.org/pypi/{package}/{version}/json", headers=UA),
+                                timeout=60) as r:
+        files = json.loads(r.read().decode("utf-8"))["urls"]
+    for f in files:
+        if f["filename"].endswith("win_amd64.whl"):
+            return f["url"]
+    raise RuntimeError(f"no Windows build of {package} {version}")
+
+
+def cuda_libs(log=print) -> Path:
+    """The folder of CUDA DLLs, downloaded the first time (Windows with an NVIDIA card)."""
+    d = tools_dir() / "cuda"
+    if _state().get("cuda_libs") == CUDA_WHEELS and d.is_dir():
+        return d
+    log("Downloading NVIDIA's CUDA libraries for the graphics card (about 1 GB); this happens once")
+    d.mkdir(exist_ok=True)
+    for package, version in CUDA_WHEELS.items():
+        whl = _download(_wheel_url(package, version), d / f"{package}.whl", package, log)
+        with zipfile.ZipFile(whl) as z:
+            for name in z.namelist():
+                if name.lower().endswith(".dll") and "/bin/" in name:
+                    (d / Path(name).name).write_bytes(z.read(name))
+        whl.unlink()
+    _set_state(cuda_libs=CUDA_WHEELS)
+    return d
+
+
+def use_cuda_libs(d: Path) -> None:
+    os.add_dll_directory(str(d))
+    os.environ["PATH"] = str(d) + os.pathsep + os.environ.get("PATH", "")
+
+
+def device(w: dict, log=print) -> tuple[str, str]:
+    """(device, compute type) for faster-whisper. With an NVIDIA card: "cuda" and int8 weights with float16 math
+    (several times faster than float16 on consumer cards), after making sure the CUDA libraries are there.
+    Otherwise, or once the card has failed here, the CPU with int8."""
+    want = w.get("device") or "auto"
+    if want == "cpu" or (want == "auto" and (_state().get("cuda_failed") or not has_nvidia())):
+        return "cpu", w.get("compute_type") or "int8"
+    if os.name == "nt" and not w.get("own_cuda"):
+        use_cuda_libs(cuda_libs(log))
+    return "cuda", w.get("compute_type") or "int8_float16"
+
+
+def gpu_failed() -> None:
+    """Remember that the graphics card doesn't work here, so later runs go straight to the CPU."""
+    _set_state(cuda_failed=True)
+
+
+def model_present(name: str = FW_MODEL) -> bool:
+    return any(model_dir().glob(f"models--*faster-whisper-{name}"))
+
+
+# --- whisper.cpp (optional engine) --------------------------------------------------------------------------------------
 
 def _release_asset(name: str) -> tuple[str, str]:
     """(release tag, download URL) of the newest release that carries this file."""
@@ -71,15 +151,15 @@ def _release_asset(name: str) -> tuple[str, str]:
                 if a["name"] == name:
                     return rel["tag_name"], a["browser_download_url"]
     raise SystemExit(f"Couldn't find {name} in the whisper.cpp releases. Download whisper.cpp yourself and set "
-                     "whisper.binary in settings.json (see the README).")
+                     "whisper.binary in settings.json.")
 
 
 def _install_build(gpu: bool, log) -> Path:
-    d = tools_dir()
-    kind = "cuda" if gpu else "cpu"
-    state = read_json(d / "installed.json", {})
-    if kind in state and Path(state[kind]).exists():
-        return Path(state[kind])
+    d = tools_dir() / "whisper.cpp"
+    d.mkdir(exist_ok=True)
+    kind = "cpp_cuda" if gpu else "cpp_cpu"
+    if kind in _state() and Path(_state()[kind]).exists():
+        return Path(_state()[kind])
     name = "whisper-bin-win-cuda-12.4.0-x64.zip" if gpu else "whisper-bin-x64.zip"
     tag, url = _release_asset(name)
     log(f"Downloading whisper.cpp {tag} ({'for the NVIDIA card' if gpu else 'for the CPU'}); this happens once")
@@ -91,29 +171,27 @@ def _install_build(gpu: bool, log) -> Path:
     exe = next(target.rglob("whisper-cli.exe"), None)
     if not exe:
         raise SystemExit(f"whisper-cli.exe not found in {name}")
-    state[kind] = str(exe)
-    write_json(d / "installed.json", state)
+    _set_state(**{kind: str(exe)})
     return exe
 
 
-def model_file(log=print) -> Path:
-    m = tools_dir() / MODEL
+def ggml_model(log=print) -> Path:
+    m = model_dir() / GGML_MODEL
     if not m.exists():
-        log(f"Downloading the Whisper model {MODEL} (about 575 MB); this happens once")
-        _download(MODEL_URL, m, "model", log)
+        log(f"Downloading the Whisper model {GGML_MODEL} (about 575 MB); this happens once")
+        _download(GGML_URL, m, "model", log)
     return m
 
 
-def ensure(w: dict, log=print, cpu_only: bool = False) -> tuple[str, str]:
-    """(whisper-cli, model file): from settings when given, else installed (downloaded the first time)."""
+def ensure_cpp(w: dict, log=print) -> tuple[str, str]:
+    """(whisper-cli, model file) for the whisper.cpp engine: from settings when given, else downloaded."""
     model = w.get("model") or ""
-    model = model if model and Path(model).exists() else str(model_file(log))
+    model = model if model.endswith(".bin") and Path(model).exists() else str(ggml_model(log))
     exe = w.get("binary") or ""
     if exe and (Path(exe).exists() or shutil.which(exe)):
         return exe, model
     if os.name == "nt":
-        gpu = has_nvidia() and not cpu_only and not read_json(tools_dir() / "installed.json", {}).get("cuda_failed")
-        return str(_install_build(gpu, log)), model
+        return str(_install_build(has_nvidia() and not _state().get("cuda_failed"), log)), model
     found = shutil.which("whisper-cli")
     if not found:
         hint = "brew install whisper-cpp" if sys.platform == "darwin" else "build it from github.com/ggml-org/whisper.cpp"
@@ -121,11 +199,35 @@ def ensure(w: dict, log=print, cpu_only: bool = False) -> tuple[str, str]:
     return found, model
 
 
-def gpu_failed() -> None:
-    """Remember that the NVIDIA build doesn't run here, so later runs go straight to the CPU build."""
-    f = tools_dir() / "installed.json"
-    write_json(f, {**read_json(f, {}), "cuda_failed": True})
+def is_auto_gpu_cpp(exe: str) -> bool:
+    return _state().get("cpp_cuda") == exe
 
 
-def is_auto_gpu(exe: str) -> bool:
-    return read_json(tools_dir() / "installed.json", {}).get("cuda") == exe
+# --- Clean up ------------------------------------------------------------------------------------------------------------
+
+def _size(p: Path) -> int:
+    if p.is_file():
+        return p.stat().st_size
+    # links (Hugging Face's cache points its snapshot files at shared blobs) are counted once, as the files they name
+    return sum(f.stat().st_size for f in p.rglob("*") if f.is_file() and not f.is_symlink()) if p.exists() else 0
+
+
+def downloads() -> list[tuple[str, Path, int]]:
+    """(what, folder, bytes) for everything downloaded for transcription."""
+    t = tools_dir()
+    out = [("Whisper models", t / "models"), ("NVIDIA CUDA libraries", t / "cuda"), ("whisper.cpp", t / "whisper.cpp")]
+    return [(what, p, _size(p)) for what, p in out if p.exists() and _size(p)]
+
+
+def cleanup(log=print) -> int:
+    """Remove every download; returns the bytes freed. The next transcription downloads what it needs again."""
+    freed = 0
+    for what, p, size in downloads():
+        shutil.rmtree(p, ignore_errors=True)
+        freed += size
+        log(f"  removed {what} ({size / 1e9:.1f} GB)")
+    state = _state()
+    for k in ("cuda_libs", "cpp_cuda", "cpp_cpu", "cuda_failed"):   # a fresh start: the card is tried again
+        state.pop(k, None)
+    write_json(tools_dir() / "installed.json", state)
+    return freed

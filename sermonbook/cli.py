@@ -87,9 +87,41 @@ def cmd_bibles(args):
 
 def cmd_setup(args):
     from . import whisper_setup
-    w = Project(args.project).settings["whisper"] if (Path(args.project) / "settings.json").exists() else {}
-    exe, model = whisper_setup.ensure(w, cpu_only=args.cpu)
-    print(f"Whisper is ready:\n  {exe}\n  {model}")
+    from .project import DEFAULTS
+    p = Path(args.project)
+    w = Project(p).settings["whisper"] if (p / "settings.json").exists() else dict(DEFAULTS["whisper"])
+    if args.cpu:
+        w["device"] = "cpu"
+    if w["engine"] == "whisper.cpp":
+        exe, model = whisper_setup.ensure_cpp(w)
+        print(f"whisper.cpp is ready:\n  {exe}\n  {model}")
+        return
+    transcribe._fw_model(w.get("model") or whisper_setup.FW_MODEL, w, print, cpu=args.cpu)
+    dev = "the graphics card" if any(k[1] == "cuda" for k in transcribe._FW) else "the CPU"
+    print(f"Whisper is ready, on {dev}. Downloads are in {whisper_setup.tools_dir()}")
+
+
+def cmd_cleanup(args):
+    from . import whisper_setup
+    items = whisper_setup.downloads()
+    audio = Path(args.project) / "audio"
+    kept = [f for f in audio.glob("*") if f.is_file()] if audio.is_dir() else []
+    if not items and not kept:
+        print("Nothing to clean up.")
+        return
+    for what, path, size in items:
+        print(f"  {what}: {size / 1e9:.1f} GB  ({path})")
+    if kept:
+        print(f"  Downloaded audio in this book: {sum(f.stat().st_size for f in kept) / 1e9:.1f} GB  ({audio})")
+    if not args.yes:
+        print("Run again with --yes to remove these. Transcripts and the book are kept; a later transcription "
+              "downloads Whisper again.")
+        return
+    freed = whisper_setup.cleanup()
+    for f in kept:
+        freed += f.stat().st_size
+        f.unlink()
+    print(f"Freed {freed / 1e9:.1f} GB.")
 
 
 def cmd_scan(args):
@@ -171,8 +203,12 @@ def main(argv=None) -> int:
     x.set_defaults(fn=cmd_key)
 
     x = sub.add_parser("setup", help="download Whisper now (otherwise the first transcription does it)")
-    x.add_argument("--cpu", action="store_true", help="the CPU build even if there is an NVIDIA card")
+    x.add_argument("--cpu", action="store_true", help="use the CPU even if there is an NVIDIA card")
     x.set_defaults(fn=cmd_setup)
+
+    x = sub.add_parser("cleanup", help="remove the Whisper downloads (and this book's downloaded audio) when finished")
+    x.add_argument("--yes", action="store_true", help="remove them (without it, only lists them)")
+    x.set_defaults(fn=cmd_cleanup)
 
     x = sub.add_parser("bibles", help="list the translations your API.Bible key can read")
     x.add_argument("--language", default="eng")
