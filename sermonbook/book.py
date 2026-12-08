@@ -234,10 +234,11 @@ def _cap_first(s: str, lead: str) -> str:
     return re.sub(rf"^([{lead}]?)([^\W\d_])", lambda m: m.group(1) + m.group(2).upper(), s, count=1)
 
 
-def paragraphs(edited: str, tr: bible.Translation) -> tuple[list[dict], list[dict]]:
+def paragraphs(edited: str, tr: bible.Translation, verdicts: dict | None = None) -> tuple[list[dict], list[dict]]:
     """Edited text -> paragraphs {type: text|quote, text, ref} and the quotations found {ref, text, ok}.
     A confirmed quotation becomes its own paragraph; an unconfirmed tag is dropped and its words stay in the
-    text. Very short text paragraphs are folded into the next."""
+    text, as they do for one that couldn't be checked now (ok None; see bible.quote_verified). Very short
+    text paragraphs are folded into the next."""
     paras, quotes = [], []
     for block in re.split(r"\n\s*\n", edited):
         text = ""
@@ -245,7 +246,7 @@ def paragraphs(edited: str, tr: bible.Translation) -> tuple[list[dict], list[dic
             m = re.match(r'^<q\s+ref="([^"]*)">(.*)</q>$', part, re.S)
             if m:
                 q = re.sub(r"\s+", " ", m.group(2)).strip()
-                ok = bible.quote_verified(q, m.group(1), tr)
+                ok = bible.quote_verified(q, m.group(1), tr, verdicts)
                 quotes.append({"ref": m.group(1), "text": q, "ok": ok})
                 if ok:
                     if text.strip():

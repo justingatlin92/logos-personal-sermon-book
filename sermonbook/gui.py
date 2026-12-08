@@ -22,8 +22,13 @@ from . import __version__, control, pipeline, sources, transcribe, whisper_setup
 from .project import DEFAULTS, DEFAULT_OCCASIONS, Project, get_key, read_json, set_key, write_json
 
 PAD = 8
-TRANSLATIONS = {"KJV": "King James Version (built in)", "ESV": "English Standard Version (needs a free ESV key)",
-                "API.Bible": "Another translation from API.Bible (needs a free key)"}
+TRANSLATIONS = {"KJV": "King James Version (built in)", "ESV": "English Standard Version",
+                "NASB": "New American Standard Bible 1995", "NIV": "New International Version",
+                "NLT": "New Living Translation",
+                "API.Bible": "Another translation from API.Bible (needs your own free key)"}
+# Where the text for the quotation check comes from (API.Bible's terms ask apps to say so, with a link)
+CREDITS = {"ESV": ("Scripture text for checking quotations: the ESV API from Crossway", "https://api.esv.org/"),
+           "API.Bible": ("Scripture text for checking quotations: API.Bible", "https://api.bible/")}
 TIMEZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles",
              "America/Anchorage", "Pacific/Honolulu", "America/Toronto", "America/Winnipeg", "America/Edmonton",
              "America/Vancouver", "Europe/London", "Europe/Dublin", "Africa/Johannesburg", "Asia/Manila",
@@ -31,9 +36,10 @@ TIMEZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/P
 KEY_INFO = {
     "anthropic": ("Anthropic (Claude)", "Required. Pays for the editing: about 2 cents a sermon.",
                   "https://console.anthropic.com/settings/keys"),
-    "esv": ("ESV", "Only if you choose the ESV. Free for non-commercial use.",
+    "esv": ("ESV", "Optional. Without one, the ESV comes through a shared service with daily limits.",
             "https://api.esv.org/account/create-application/"),
-    "api.bible": ("API.Bible", "Only if you choose a translation from API.Bible.", "https://scripture.api.bible/"),
+    "api.bible": ("API.Bible", "Optional for the NASB, NIV and NLT (a shared service has monthly limits); needed "
+                  "for any other API.Bible translation.", "https://api.bible/"),
 }
 
 
@@ -191,7 +197,8 @@ class App(tk.Tk):
         self.tr_box = tr
         tr.bind("<<ComboboxSelected>>", lambda e: self._show_apibible())
         self._row(f, 3, "Bible translation", tr, "Scripture is punctuated like it, and quotations are checked against "
-                  "it. The text is never stored or put in the book.")
+                  "it. The text is never stored or put in the book. The ESV, NASB, NIV and NLT need no key: they come "
+                  "through a free shared service, or through your own key if you save one on the API keys tab.")
         ab = ttk.Frame(f)
         self.apibible_frame = ab
         self.bible_box = ttk.Combobox(ab, state="readonly", width=50)
@@ -199,7 +206,10 @@ class App(tk.Tk):
         ttk.Button(ab, text="Load the list", command=self.load_bibles).pack(side="left", padx=PAD)
         ttk.Checkbutton(ab, text="He, him, his for God in lower case", variable=self.var("lower_pronouns", tk.BooleanVar, True)
                         ).pack(side="left")
+        self.credit = ttk.Label(f, foreground="#0645ad", cursor="hand2")
+        self.credit.bind("<Button-1>", lambda e: open_path(self.credit.url) if getattr(self.credit, "url", "") else None)
         self._row(f, 4, "", ab)
+        self.credit.grid(row=8, column=1, sticky="w")
         self.services_text = tk.Text(f, height=4, width=40, font=("Segoe UI", 10))
         self._row(f, 5, "Regular services", self.services_text, "One per line, e.g. Sunday Morning. Every sermon gets one "
                   "of these as a tag, or \"Other\".")
@@ -215,10 +225,14 @@ class App(tk.Tk):
         return f
 
     def _show_apibible(self):
-        if self.tr_box.get() == TRANSLATIONS["API.Bible"]:
+        choice = next((k for k, v in TRANSLATIONS.items() if v == self.tr_box.get()), "KJV")
+        if choice == "API.Bible":
             self.apibible_frame.grid()
         else:
             self.apibible_frame.grid_remove()
+        text, url = CREDITS.get("ESV" if choice == "ESV" else "API.Bible" if choice != "KJV" else "", ("", ""))
+        self.credit.configure(text=text)
+        self.credit.url = url
 
     def load_bibles(self):
         key = get_key("api.bible")

@@ -303,7 +303,11 @@ def _tag_list(s: str) -> list[str]:
 def build(project: Project, log=print) -> Path | None:
     s, catalog = project.settings, project.catalog
     tr, rules = project.translation(), book.series_rules(project)
-    built, report, not_ready = [], f"# {s['book_title']}\n\n", 0
+    built, report, not_ready, unchecked = [], f"# {s['book_title']}\n\n", 0, 0
+    checks = project.root / "quote-checks.json"   # yes/no answers only, never Bible text
+    verdicts = (read_json(checks) or {}) if tr.online else None
+    if tr.online:
+        log(f"Checking quotations against the {tr.abbrev} ({tr.source}); answers from earlier builds are reused.")
     for sid, row in included(project).items():
         item, pre = catalog.get(sid), project.pre(sid)
         st = sermon_text(project, sid, row) if item and pre else None
@@ -313,7 +317,7 @@ def build(project: Project, log=print) -> Path | None:
             not_ready += 1
             continue
         text = st[0]
-        paras, quotes = book.paragraphs(w["text"], tr)
+        paras, quotes = book.paragraphs(w["text"], tr, verdicts)
         day = book.service_date(item, s)
         series = book.series(rules, pre, day, meta.get("series", ""), item, meta)
         passages = book.passages(pre)
@@ -340,12 +344,20 @@ def build(project: Project, log=print) -> Path | None:
                        + (" (second try)" if p.get("tries", 0) > 1 else "")
                        + (f" (split in two; {p['halves_ok']} of 2 halves passed)" if p.get("split") else "")
                        + ("" if p["ok"] else " — **some text left as transcribed**") + "\n")
-        report += f"- **Quotations** (✓ checked against the {tr.abbrev} and set apart; ✗ not confirmed, left in the text):\n"
+        report += (f"- **Quotations** (✓ checked against the {tr.abbrev} and set apart; ✗ not confirmed, left in the "
+                   "text; ? not checked yet, left in the text):\n")
         for q in quotes:
             bare = len(q["text"].split()) >= 25 and not re.search(r"[,.;:!?]", q["text"][:-2])
             short = q["text"] if len(q["text"]) <= 110 else q["text"][:109] + "…"
-            report += f"  - {'✓' if q['ok'] else '✗'} {q['ref']}: {short}" + (" — **unpunctuated**" if bare else "") + "\n"
+            mark = "?" if q["ok"] is None else "✓" if q["ok"] else "✗"
+            unchecked += q["ok"] is None
+            report += f"  - {mark} {q['ref']}: {short}" + (" — **unpunctuated**" if bare else "") + "\n"
         report += "\n"
+    if verdicts is not None:
+        write_json(checks, verdicts)
+    if unchecked:
+        log(f"{unchecked} quotation(s) couldn't be checked against the {tr.abbrev}: {tr.unavailable or 'no answer'}. "
+            "They stay in the text for now. Build again later (it costs nothing) to check them.")
     if not_ready:
         log(f"{not_ready} included sermon(s) not edited yet (run edit first); left out of this build")
     if not built:

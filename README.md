@@ -160,14 +160,20 @@ An `alias` line merges names the model hears differently. A series with only one
 The edit punctuates Scripture the way your translation does, and the quotation check compares quotations with it.
 
 - **KJV**: built in.
-- **ESV**: get a free key at [api.esv.org](https://api.esv.org/). The ESV API is free for non-commercial use. Run `sermonbook key esv` and set `"translation": "ESV"`.
-- **Other translations through API.Bible**: get a key at [api.bible](https://api.bible/) and run `sermonbook key api.bible`. Then run `sermonbook bibles` to list the translations your key can read. Set `"translation": "API.Bible"` and fill in `api_bible` in settings.json:
+- **ESV, NASB (1995), NIV, NLT**: no key needed. Verses come through a free shared service that holds the project's keys, so nobody's key is in the app. The service has limits: a few hundred chapters per computer per day, and a monthly total for the NASB, NIV and NLT shared by everyone. When a limit is reached, the quotations it couldn't check stay in the text and are marked "?" in the build report. Build again later, at no cost, and only those are checked.
+- **Your own key**, if you'd rather not depend on the shared service:
+  - ESV: get a free key at [api.esv.org](https://api.esv.org/) (free for non-commercial use) and run `sermonbook key esv`.
+  - NASB, NIV, NLT: get a key at [api.bible](https://api.bible/) and run `sermonbook key api.bible`.
+  - Once a key is saved, it is used instead of the shared service.
+- **Any other translation through API.Bible**: save your API.Bible key, then run `sermonbook bibles` to list the translations it can read. Set `"translation": "API.Bible"` and fill in `api_bible` in settings.json:
   - `bible_id`;
   - `abbrev`;
   - `name`;
   - `lowercase_deity_pronouns`: false for translations that capitalize He and Him for God.
 
-Verses are fetched only to check a quotation. They are never stored, and never written into the book: the book holds only what the preacher said.
+Verses are fetched a chapter at a time, only to check quotations. They are never stored, and never written into the book: the book holds only what the preacher said. The book's folder keeps `quote-checks.json`, which holds only yes/no answers, so a later build doesn't ask again.
+
+Scripture text for the check comes from the [ESV API](https://api.esv.org/) (Crossway) and [API.Bible](https://api.bible/).
 
 ## Whisper
 

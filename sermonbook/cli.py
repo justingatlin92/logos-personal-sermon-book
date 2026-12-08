@@ -190,7 +190,8 @@ def main(argv=None) -> int:
     x.add_argument("--church")
     x.add_argument("--pastor")
     x.add_argument("--title", help="the book's title")
-    x.add_argument("--translation", default="KJV", choices=["KJV", "ESV", "API.Bible"])
+    x.add_argument("--translation", default="KJV", choices=["KJV", "ESV", "NASB", "NIV", "NLT", "API.Bible"],
+                   help="KJV is built in; ESV, NASB (1995), NIV and NLT need no key; API.Bible needs your own key")
     x.set_defaults(fn=cmd_init)
 
     x = sub.add_parser("add", help="add a source of sermons")

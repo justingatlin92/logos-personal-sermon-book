@@ -138,11 +138,13 @@ class Project:
     def translation(self) -> bible.Translation:
         s = self.settings
         t = s["translation"].upper()
-        if t == "ESV":
-            key = get_key("esv")
-            if not key:
-                raise SystemExit("The ESV needs your ESV API key: sermonbook key esv")
-            return bible.Esv(key)
+        if t in bible.SHARED:   # your own key if you saved one, else the shared service
+            if t == "ESV" and get_key("esv"):
+                return bible.Esv(get_key("esv"))
+            name, lower, bible_id = bible.SHARED[t]
+            if bible_id and get_key("api.bible"):
+                return bible.ApiBible(get_key("api.bible"), bible_id, t, name, lower)
+            return bible.Shared(t)
         if t in ("API.BIBLE", "APIBIBLE"):
             key, a = get_key("api.bible"), s["api_bible"]
             if not key or not a.get("bible_id"):

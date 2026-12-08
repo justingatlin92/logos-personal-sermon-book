@@ -2,7 +2,7 @@
 import zipfile
 from datetime import date
 
-from sermonbook import book, captions, sources, transcribe
+from sermonbook import bible, book, captions, sources, transcribe
 from sermonbook.project import DEFAULTS
 
 YT_VTT = """WEBVTT
@@ -95,3 +95,40 @@ def test_docx_is_a_valid_zip(tmp_path):
         doc = z.read("word/document.xml").decode()
         assert "A Title &amp; More" in doc and "Text &lt;with&gt; brackets." in doc
         assert "a=1&amp;b=2" in z.read("word/_rels/document.xml.rels").decode()
+
+
+def test_one_chapter_books_are_cited_by_verse():
+    assert bible.parse_ref("Jude 24") == ("Jude", 1, 24, 24)
+    assert bible.parse_ref("Jude 24-25") == ("Jude", 1, 24, 25)
+    assert bible.parse_ref("Jude 1:3") == ("Jude", 1, 3, 3)
+    assert bible.parse_ref("Jude 1") == ("Jude", 1, 1, 200)
+    assert bible.parse_ref("Psalm 23") == ("Psalms", 23, 1, 200)
+    assert bible.parse_ref("John 3-4") is None
+
+
+def test_numbered_verses():
+    assert bible.numbered("  [1] In the beginning\n God created.  [2] And the earth ") == {
+        1: "In the beginning God created.", 2: "And the earth"}
+
+
+class _Fake(bible.Translation):
+    online, abbrev = True, "FAKE"
+
+    def __init__(self, text):
+        self.text, self.asked = text, 0
+
+    def verses(self, book, chapter, frm, to):
+        self.asked += 1
+        return self.text
+
+
+def test_unchecked_quotations_are_not_remembered():
+    q = "For God so loved the world that he gave his only Son"
+    verdicts = {}
+    down = _Fake(None)
+    assert bible.quote_verified(q, "John 3:16", down, verdicts) is None and verdicts == {}
+    up = _Fake("For God so loved the world, that he gave his only Son, that whoever believes")
+    assert bible.quote_verified(q, "John 3:16", up, verdicts) is True and list(verdicts.values()) == [True]
+    assert bible.quote_verified(q, "John 3:16", up, verdicts) is True and up.asked == 1   # answered from memory
+    paras, quotes = book.paragraphs(f'He said, <q ref="John 3:16">{q}</q> and more.', _Fake(None), {})
+    assert quotes[0]["ok"] is None and all(p["type"] == "text" for p in paras)
