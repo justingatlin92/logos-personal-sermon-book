@@ -101,6 +101,31 @@ def cmd_setup(args):
     print(f"Whisper is ready, on {dev}. Downloads are in {whisper_setup.tools_dir()}")
 
 
+def cmd_check(args):
+    """What the program can see on this computer, for setting up and for asking for help (no key is shown)."""
+    import keyring
+
+    from . import bible, whisper_setup
+    print(f"Sermon Book {__version__}{' (Windows program)' if getattr(sys, 'frozen', False) else ''}, "
+          f"Python {sys.version.split()[0]}")
+    print(f"Key store: {type(keyring.get_keyring()).__name__}")
+    for name in KEYS:
+        print(f"  {name} key: {'saved' if get_key(name) else 'not saved'}")
+    print(f"NVIDIA graphics card: {'yes' if whisper_setup.has_nvidia() else 'no'}")
+    print(f"Whisper model downloaded: {'yes' if whisper_setup.model_present() else 'no'}")
+    try:
+        ok = bible.quote_verified("For God so loved the world that he gave his one and only Son", "John 3:16",
+                                  bible.Shared("NIV"), None)
+        print(f"Shared Bible service: {'working' if ok else 'answered, but the check failed'}")
+    except Exception as e:  # noqa: BLE001
+        print(f"Shared Bible service: not reachable ({e})")
+    import av
+    import ctranslate2
+    import faster_whisper
+    print(f"Whisper parts: faster-whisper {faster_whisper.__version__}, CTranslate2 {ctranslate2.__version__}, "
+          f"PyAV {av.__version__}")
+
+
 def cmd_cleanup(args):
     from . import whisper_setup
     items = whisper_setup.downloads()
@@ -210,7 +235,10 @@ def main(argv=None) -> int:
     x.add_argument("--cpu", action="store_true", help="use the CPU even if there is an NVIDIA card")
     x.set_defaults(fn=cmd_setup)
 
-    x = sub.add_parser("cleanup", help="remove the Whisper downloads (and this book's downloaded audio) when finished")
+    sub.add_parser("check", help="what the program can see: keys saved, graphics card, Whisper, the Bible service"
+                   ).set_defaults(fn=cmd_check)
+
+    x = sub.add_parser("cleanup",help="remove the Whisper downloads (and this book's downloaded audio) when finished")
     x.add_argument("--yes", action="store_true", help="remove them (without it, only lists them)")
     x.set_defaults(fn=cmd_cleanup)
 

@@ -11,7 +11,7 @@ The tool then writes the `.docx` file that Logos's Personal Book Builder compile
 
 The process was built for one church's archive of about 700 sermons. This tool is that process made general. It is free and open source (MIT).
 
-> **Status: early.** It works end to end, in a window or on the command line. A ready-made Windows program (.exe) is next. Until then, install from source (below).
+> **Status: early.** It works end to end, in a window or on the command line. Windows users can download the program; Mac and Linux users install from source (below).
 
 ## What you need
 
@@ -28,9 +28,19 @@ The process was built for one church's archive of about 700 sermons. This tool i
 
 ## Install (Windows)
 
-The Windows program isn't released yet. Until it is, install from source:
+1. Download `SermonBook-…-windows.zip` from the latest [release](https://github.com/justingatlin92/logos-personal-sermon-book/releases/latest).
+2. Right-click it, choose **Extract All…**, and put the folder wherever you like (Documents is fine). Run it from the extracted folder, not from inside the zip.
+3. Open **Sermon Book.exe**. Pin it to Start or make a desktop shortcut if you like.
 
-1. Install Python 3.11 or newer from [python.org](https://www.python.org/downloads/). Keep "tcl/tk and IDLE" ticked; the window needs it.
+The program isn't code-signed: signing costs money every year, and this is a free tool. The first time, Windows SmartScreen will say "Windows protected your PC". Click **More info → Run anyway**.
+
+The folder also holds `sermonbook.exe`, the command line (see below). `sermonbook check` shows what the program can see: which keys are saved, the graphics card, Whisper, and the shared Bible service. It's handy when something isn't working.
+
+To update, extract the new release in place of the old folder. Your books, keys and Whisper downloads are kept elsewhere and stay where they are.
+
+### From source (Windows, Mac, Linux)
+
+1. Install Python 3.11 or newer from [python.org](https://www.python.org/downloads/). On Windows, keep "tcl/tk and IDLE" ticked; the window needs it.
 2. In a terminal:
 
    ```
@@ -40,11 +50,9 @@ The Windows program isn't released yet. Until it is, install from source:
    .venv\Scripts\pip install -e .
    ```
 
-3. Start it with `.venv\Scripts\sermon-book`, or make a desktop shortcut to that file.
+3. Start it with `.venv\Scripts\sermon-book`. On Mac and Linux, use `python3 -m venv .venv`, then `.venv/bin/pip install -e .`, then `.venv/bin/sermon-book`.
 
-When the program is released, it will not be code-signed: code signing costs money every year, and this is a free tool. Windows SmartScreen will say "Windows protected your PC". Click **More info → Run anyway**.
-
-Mac and Linux users can install from source the same way: `python3 -m venv .venv`, then `.venv/bin/pip install -e .`, then `.venv/bin/sermon-book`.
+To build the Windows program yourself: `.venv\Scripts\pip install pyinstaller`, then `.venv\Scripts\pyinstaller packaging\sermon-book.spec`. It lands in `dist\Sermon Book`.
 
 ## Quick start
 

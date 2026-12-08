@@ -933,6 +933,12 @@ class App(tk.Tk):
 
 
 def main() -> int:
+    # A windowed program (the .exe) has no console: stdout and stderr are None, and a library that writes a
+    # progress bar or a warning to them would fail. Between runs their text goes nowhere; during a run, the log.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115 - for the life of the program
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
     if os.name == "nt":
         try:   # sharp text on high-DPI screens
             import ctypes

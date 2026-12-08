@@ -1,0 +1,61 @@
+# Push a tag like v0.1.0 to build the Windows program and attach it to a GitHub release of that name.
+# Run it by hand (Actions → Windows program → Run workflow) to build without releasing; the zip is kept as an artifact.
+name: Windows program
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --only-binary av ".[dev]" "pyinstaller>=6.11"
+
+      - name: Test
+        run: python -m pytest -q tests/test_units.py
+
+      - name: Build
+        run: pyinstaller packaging/sermon-book.spec --noconfirm
+
+      - name: Check the program starts
+        run: |
+          & "dist/Sermon Book/sermonbook.exe" --version
+          & "dist/Sermon Book/sermonbook.exe" check
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          $name = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart("v") } else { "dev" }
+          7z a -tzip -mx=7 "SermonBook-$name-windows.zip" "./dist/Sermon Book" | Out-Null
+          Get-Item SermonBook-*.zip | Format-Table Name, Length
+          "ZIP=SermonBook-$name-windows.zip" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SermonBook-windows
+          path: ${{ env.ZIP }}
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ZIP }}
+          generate_release_notes: true
+          body: |
+            **Windows:** download the zip below, extract it, and open **Sermon Book.exe**. The program isn't code-signed, so the first time Windows SmartScreen will say "Windows protected your PC": click **More info → Run anyway**. Whisper (about 1.6 GB, plus about 2 GB more for NVIDIA graphics cards) downloads on first use.
+
+            **Mac and Linux:** install from source; see the README.
