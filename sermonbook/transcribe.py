@@ -19,6 +19,7 @@ import wave
 import zipfile
 from pathlib import Path
 
+from . import control
 from .project import Project, write_json
 from .textutil import php_trim
 
@@ -244,7 +245,11 @@ def faster_whisper(audio: Path, w: dict, log=print) -> list[dict]:
     def run(model):
         segments, _ = model.transcribe(str(audio), language="en", beam_size=5, vad_filter=True,
                                        condition_on_previous_text=False, initial_prompt=w.get("prompt") or None)
-        return [{"start": round(s.start, 3), "end": round(s.end, 3), "text": s.text} for s in segments]
+        out = []
+        for s in segments:   # transcribed as they are read: Stop takes effect within a few seconds
+            control.check()
+            out.append({"start": round(s.start, 3), "end": round(s.end, 3), "text": s.text})
+        return out
 
     model = _fw_model(name, w, log)
     try:
@@ -299,13 +304,18 @@ def _yt_meta(info: dict) -> dict:
 
 def transcribe(project: Project, ids: list[str] | None = None, log=print) -> None:
     catalog = project.catalog
+    s = project.settings
+    # dates compare as text; a YouTube date has a time after it ("2024-03-17T15:00Z"), so the end is the day's last
+    lo, hi = (s.get("date_from") or "0000"), (s.get("date_to") or "9999") + "~"
     todo = [i for i in catalog.values() if not i.get("skip") and (ids is None or i["id"] in ids)
+            and (ids is not None or lo <= (i.get("date") or "") <= hi)
             and not (project.root / "transcripts" / f"{i['id']}.json").exists()]
     pause = (project.settings.get("youtube") or {}).get("pause", 20)
     log(f"Transcribing {len(todo)} recording(s)")
     for n, item in enumerate(todo, 1):
+        control.check()
         if n > 1 and item["source"] == "youtube" and pause:
-            time.sleep(pause)   # YouTube asks for a sign-in after many quick downloads
+            control.sleep(pause)   # YouTube asks for a sign-in after many quick downloads
         try:
             t = transcribe_one(project, item)
         except SystemExit:

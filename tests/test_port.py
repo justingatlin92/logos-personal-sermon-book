@@ -1,6 +1,6 @@
 """The port matches the original PHP pipeline: same prompts, same parts (md5 keys), same word-check verdicts.
 
-Needs a checkout of the original project with its data (set WRAPPED_DIR; default d:/laragon/www/wrapped).
+Needs a checkout of the original (private) project with its data: set WRAPPED_DIR to its folder.
 Skipped where that isn't there.
 """
 import json
@@ -13,7 +13,7 @@ import pytest
 from sermonbook import book, prompts, textutil, wordcheck
 from sermonbook.bible import Translation
 
-WRAPPED = Path(os.environ.get("WRAPPED_DIR", "d:/laragon/www/wrapped"))
+WRAPPED = Path(os.environ.get("WRAPPED_DIR", "") or "/nonexistent")
 SAMPLE = int(os.environ.get("PORT_SAMPLE", "30"))   # every Nth pilot sermon (1 = all; slow)
 need = pytest.mark.skipif(not (WRAPPED / "data" / "logos-book" / "text").is_dir(), reason="no pilot data")
 

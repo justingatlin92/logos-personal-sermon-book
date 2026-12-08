@@ -11,7 +11,7 @@ The tool then writes the `.docx` file that Logos's Personal Book Builder compile
 
 The process was built for one church's archive of about 700 sermons. This tool is that process made general. It is free and open source (MIT).
 
-> **Status: early.** The command-line version works. A Windows program with a settings window is next, and Mac users can build it from this source.
+> **Status: early.** It works end to end, in a window or on the command line. A ready-made Windows program (.exe) is next. Until then, install from source (below).
 
 ## What you need
 
@@ -28,18 +28,54 @@ The process was built for one church's archive of about 700 sermons. This tool i
 
 ## Install (Windows)
 
-The Windows program isn't released yet. Until it is, install from source with Python 3.11 or newer:
+The Windows program isn't released yet. Until it is, install from source:
 
-```
-git clone https://github.com/<you>/sermon-book
-cd sermon-book
-py -m venv .venv
-.venv\Scripts\pip install -e .
-```
+1. Install Python 3.11 or newer from [python.org](https://www.python.org/downloads/). Keep "tcl/tk and IDLE" ticked; the window needs it.
+2. In a terminal:
 
-When the program is released, it will not be code-signed: code signing costs money every year, and this is a free tool. Windows SmartScreen will say "Windows protected your PC". Click **More info → Run anyway**. Mac and Linux users can install from source the same way (`python3 -m venv .venv`, then `.venv/bin/pip install -e .`).
+   ```
+   git clone https://github.com/justingatlin92/logos-personal-sermon-book
+   cd logos-personal-sermon-book
+   py -m venv .venv
+   .venv\Scripts\pip install -e .
+   ```
+
+3. Start it with `.venv\Scripts\sermon-book`, or make a desktop shortcut to that file.
+
+When the program is released, it will not be code-signed: code signing costs money every year, and this is a free tool. Windows SmartScreen will say "Windows protected your PC". Click **More info → Run anyway**.
+
+Mac and Linux users can install from source the same way: `python3 -m venv .venv`, then `.venv/bin/pip install -e .`, then `.venv/bin/sermon-book`.
 
 ## Quick start
+
+1. **New book…**: choose an empty folder for the book.
+2. **Book** tab: the title, church and pastor, the Bible translation, the church's regular services and a budget. **Only recordings from** limits the book to a date range, which is handy for trying one year first.
+3. **Recordings** tab: add your podcast feed, a folder of audio or transcripts, or a YouTube channel.
+4. **API keys** tab: paste your Anthropic key and press Save. **Get a key** opens the page that makes one.
+5. **Run** tab, **Step 1**: finds the recordings, transcribes them with Whisper on your computer, and finds where each sermon starts and ends. The first time, Whisper downloads itself.
+6. **Review** tab: check which recordings go in the book. Double-click a row to put it in or leave it out. Add a guest speaker's name, your own title, extra tags, or note a recording that lost the start or end of the sermon.
+7. **Run** tab, **Step 3**: shows the cost, then edits the sermons, builds the book and writes caption files. **Open the book folder** shows the result.
+
+**Stop** is always safe. Everything done so far is kept, and pressing the same step again carries on where it stopped.
+
+## The book
+
+The book is written to `output\<title>.docx`, next to two companion files:
+
+- `preview.md`: the same text, easy to read through;
+- `report.md`: every part left as transcribed and every quotation, checked or not, so you can spot-check before compiling.
+
+Then, in Logos:
+
+1. Tools → **Personal Books** → **Add book**.
+2. Give it a title, set the type to **Monograph**, and add the `.docx` file.
+3. Click **Build book**.
+
+After that, sermons on a passage appear in the Passage Guide, and the book has indexes by date, passage, topic, tag, speaker and venue.
+
+## Command line
+
+Everything the window does can also be run from a terminal:
 
 ```
 sermonbook init D:\SermonBook --church "First Baptist Church" --pastor "John Smith" --title "Sermons of John Smith"
@@ -51,19 +87,6 @@ sermonbook run --budget 10
 
 - `key` asks you to paste the key. It is kept in Windows Credential Manager (on a Mac, the Keychain), never in the book folder. You can also set the `ANTHROPIC_API_KEY` environment variable instead.
 - `run` does every step and picks up where it stopped if you interrupt it.
-
-The book is written to `output\<title>.docx`, next to two companion files:
-
-- `preview.md`: the same text, easy to read through;
-- `report.md`: every part left as transcribed and every quotation, checked or not, so you can spot-check before compiling.
-
-### Then, in Logos
-
-1. Tools → **Personal Books** → **Add book**.
-2. Give it a title, set the type to **Monograph**, and add the `.docx` file.
-3. Click **Build book**.
-
-After that, sermons on a passage appear in the Passage Guide, and the book has indexes by date, passage, topic, tag, speaker and venue.
 
 ## The steps
 

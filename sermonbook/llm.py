@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable
 
+from . import control
 from .project import Project, get_key, read_json, write_json
 
 # Claude Haiku 5.5, US$ per million tokens (prompts up to 100K tokens). Batch requests cost half.
@@ -101,6 +102,8 @@ def run_direct(project: Project, reqs: list[Req], handle: Handler, workers: int 
     import anthropic
 
     def one(r: Req):
+        if control.STOP.is_set():
+            return r, None
         try:
             m = c.messages.create(**r.params())
         except anthropic.APIError as e:   # after the SDK's own retries
@@ -146,7 +149,7 @@ def collect_batches(project: Project, handle: Handler, log=print, poll: int = 60
             log(f"  [{datetime.now():%H:%M:%S}] {batch_id}: {done}/{len(tags)}")
             if b.processing_status == "ended":
                 break
-            time.sleep(poll)
+            control.sleep(poll)   # Stop leaves the batch recorded; the next run collects it
         ok = failed = 0
         for item in c.messages.batches.results(batch_id):
             tag = tags.get(item.custom_id)

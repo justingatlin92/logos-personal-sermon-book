@@ -36,6 +36,9 @@ DEFAULTS = {
     "occasions": DEFAULT_OCCASIONS,
     "timezone": "America/Chicago",         # for YouTube upload times
     "min_minutes": 10,                     # shorter recordings are skipped when scanning
+    "date_from": "",                       # only recordings from this date on (YYYY-MM-DD; blank = all)
+    "date_to": "",                         # ... and up to this date
+    "budget": 5.0,                         # US$: paid steps stop before total spending passes this
     "model": "claude-haiku-5-5",
     "edit_effort": "medium",
     "whisper": {

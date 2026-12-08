@@ -11,7 +11,7 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import bible, book, captions, llm, prompts, textutil
+from . import bible, book, captions, control, llm, prompts, textutil
 from .project import Project, read_json, write_json
 
 DIRECT_MAX = 20   # this many requests or fewer are sent straight away; more go through the Batch API (half price)
@@ -122,14 +122,10 @@ def _send(project: Project, reqs: list[llm.Req], handle, direct: bool | None, lo
 
 # --- Pre-pass ---------------------------------------------------------------------------------------------------------
 
-def prepass(project: Project, budget: float, estimate_only: bool = False, direct: bool | None = None, log=print) -> None:
-    s, catalog = project.settings, project.catalog
-
-    handle = results(project, log)
-    if not estimate_only:
-        llm.collect_batches(project, handle, log)   # batches left open by an interrupted run
-    reqs, est = [], 0.0
-    for sid, item in catalog.items():
+def _pre_requests(project: Project) -> tuple[list[llm.Req], float]:
+    """Pre-pass requests for every transcript that has none yet, and their cost at batch prices."""
+    s, reqs, est = project.settings, [], 0.0
+    for sid, item in project.catalog.items():
         t = project.transcript(sid)
         if item.get("skip") or not t or not t.get("text") or project.pre(sid):
             continue
@@ -137,14 +133,31 @@ def prepass(project: Project, budget: float, estimate_only: bool = False, direct
         reqs.append(llm.Req(f"p{len(reqs)}", prompts.PRE_SYSTEM, user, s["model"], "low", 4000, prompts.pre_schema(),
                             {"kind": "pre", "id": sid}))
         est += llm.estimate(s["model"], len(user) + len(prompts.PRE_SYSTEM), 400)
+    return reqs, est
+
+
+def money(x: float) -> str:
+    return "under $0.01" if 0 < x < 0.005 else f"${x:.2f}"
+
+
+def _price(n: int, est: float, direct: bool | None) -> tuple[bool, float]:
+    send_direct = direct if direct is not None else n <= DIRECT_MAX
+    return send_direct, est * (2 if send_direct else 1)
+
+
+def prepass(project: Project, budget: float, estimate_only: bool = False, direct: bool | None = None, log=print) -> None:
+    handle = results(project, log)
+    if not estimate_only:
+        llm.collect_batches(project, handle, log)   # batches left open by an interrupted run
+    reqs, est = _pre_requests(project)
     if not reqs:
         log("Pre-pass: nothing to do")
         return
-    send_direct = direct if direct is not None else len(reqs) <= DIRECT_MAX
-    cost = est * (2 if send_direct else 1)
-    log(f"Pre-pass: {len(reqs)} transcripts, ~${cost:.2f}" + (" (sent directly)" if send_direct else " at batch prices"))
+    send_direct, cost = _price(len(reqs), est, direct)
+    log(f"Pre-pass: {len(reqs)} transcripts, about {money(cost)}" + (" (sent directly)" if send_direct else " at batch prices"))
     if estimate_only or not _budget_ok(project, cost, budget, log):
         return
+    control.check()
     _send(project, reqs, handle, send_direct, log)
     write_review(project, log)
 
@@ -207,47 +220,69 @@ def results(project: Project, log=print):
     return handle
 
 
+def _edit_work(project: Project) -> dict:
+    """sid -> (item, pre, sermon text) for every included sermon that can be edited."""
+    catalog, work = project.catalog, {}
+    for sid, row in included(project).items():
+        item, pre = catalog.get(sid), project.pre(sid)
+        st = sermon_text(project, sid, row) if item and pre else None
+        if st:
+            work[sid] = (item, pre, st[0])
+    return work
+
+
+def _edit_requests(project: Project, work: dict) -> tuple[list[llm.Req], float, int, int]:
+    """The requests still needed (edits of parts, metadata), their cost at batch prices, and how many of each."""
+    s = project.settings
+    tr = project.translation()
+    sys_edit, sys_meta = prompts.edit_system(tr), prompts.meta_system(s["services"])
+    meta_schema = prompts.meta_schema(s["services"], s["occasions"])
+    avg_out = llm.Spend(project).average_out("edit", 7000)
+    reqs, est, n_edit, n_meta = [], 0.0, 0, 0
+    for sid, (item, pre, text) in work.items():
+        if not project.meta(sid):
+            user = _meta_user(project, item, pre, text)
+            reqs.append(llm.Req(f"m{len(reqs)}", sys_meta, user, s["model"], "low", 4000, meta_schema,
+                                {"kind": "meta", "id": sid}))
+            est += llm.estimate(s["model"], len(user) + len(sys_meta), 300)
+            n_meta += 1
+        for piece, before in book.edit_walk(project, sid, text)["pending"]:
+            user = prompts.edit_user(item["title"], _php_passages(pre), piece, before)
+            reqs.append(llm.Req(f"e{len(reqs)}", sys_edit, user, s["model"], s["edit_effort"], 16000, None,
+                                {"kind": "edit", "id": sid, "md5": textutil.md5(piece)}))
+            est += llm.estimate(s["model"], len(user) + len(sys_edit), avg_out * textutil.blen(piece) / textutil.CHUNK)
+            n_edit += 1
+    return reqs, est, n_edit, n_meta
+
+
+def estimate(project: Project, direct: bool | None = None) -> dict:
+    """What the paid steps would cost now (no calls made): pre-pass and edit, with requests and dollars.
+    The edit figure includes about 15% for parts asked again after failing the word check."""
+    pre_reqs, pre_est = _pre_requests(project)
+    _, pre_cost = _price(len(pre_reqs), pre_est, direct)
+    reqs, est, n_edit, n_meta = _edit_requests(project, _edit_work(project))
+    _, cost = _price(len(reqs), est, direct)
+    return {"pre": len(pre_reqs), "pre_cost": pre_cost, "edit_parts": n_edit, "meta": n_meta,
+            "sermons": len({r.tag["id"] for r in reqs}),
+            "edit_cost": cost * 1.15, "spent": llm.Spend(project).total}
+
+
 def edit(project: Project, budget: float, estimate_only: bool = False, direct: bool | None = None,
          rounds: int = 4, log=print) -> bool:
     """Edit every included sermon and get its metadata, in rounds (a part that fails the word check is asked
     again, then in halves). Returns True when everything is done."""
-    s, catalog = project.settings, project.catalog
-    tr = project.translation()
-    sys_edit, sys_meta = prompts.edit_system(tr), prompts.meta_system(s["services"])
-    meta_schema = prompts.meta_schema(s["services"], s["occasions"])
     handle = results(project, log)
-    work = {}
-    for sid, row in included(project).items():
-        item, pre = catalog.get(sid), project.pre(sid)
-        st = sermon_text(project, sid, row) if item and pre else None
-        if not st:
-            continue
-        work[sid] = (item, pre, st[0])
+    work = _edit_work(project)
     if not estimate_only:
         llm.collect_batches(project, handle, log)   # batches left open by an interrupted run
-
-    avg_out = llm.Spend(project).average_out("edit", 7000)
     for rnd in range(1, rounds + 1):
-        reqs, est, n_edit, n_meta = [], 0.0, 0, 0
-        for sid, (item, pre, text) in work.items():
-            if not project.meta(sid):
-                user = _meta_user(project, item, pre, text)
-                reqs.append(llm.Req(f"m{len(reqs)}", sys_meta, user, s["model"], "low", 4000, meta_schema,
-                                    {"kind": "meta", "id": sid}))
-                est += llm.estimate(s["model"], len(user) + len(sys_meta), 300)
-                n_meta += 1
-            for piece, before in book.edit_walk(project, sid, text)["pending"]:
-                user = prompts.edit_user(item["title"], _php_passages(pre), piece, before)
-                reqs.append(llm.Req(f"e{len(reqs)}", sys_edit, user, s["model"], s["edit_effort"], 16000, None,
-                                    {"kind": "edit", "id": sid, "md5": textutil.md5(piece)}))
-                est += llm.estimate(s["model"], len(user) + len(sys_edit), avg_out * textutil.blen(piece) / textutil.CHUNK)
-                n_edit += 1
+        control.check()
+        reqs, est, n_edit, n_meta = _edit_requests(project, work)
         if not reqs:
             log("Everything is edited.")
             return True
-        send_direct = direct if direct is not None else len(reqs) <= DIRECT_MAX
-        cost = est * (2 if send_direct else 1)
-        log(f"Round {rnd}: {n_edit} parts to edit, {n_meta} metadata requests: ~${cost:.2f}"
+        send_direct, cost = _price(len(reqs), est, direct)
+        log(f"Round {rnd}: {n_edit} parts to edit, {n_meta} metadata requests: about {money(cost)}"
             + (" (sent directly)" if send_direct else " at batch prices"))
         if estimate_only:
             log(f"Allow about 15% more for parts redone after failing the word check (~${cost * 1.15:.2f} in all).")
@@ -394,12 +429,31 @@ def make_captions(project: Project, log=print) -> int:
 
 # --- Status -----------------------------------------------------------------------------------------------------------
 
-def status(project: Project, log=print) -> None:
+def counts(project: Project) -> dict:
     c = project.catalog
     live = [i for i in c.values() if not i.get("skip")]
     tx = [i for i in live if (project.root / "transcripts" / f"{i['id']}.json").exists()]
     pre = [i for i in tx if (project.root / "pre" / f"{i['id']}.json").exists()]
     inc = included(project) if pre else {}
-    meta = [i for i in inc if project.meta(i)]
-    log(f"Catalog: {len(c)} recordings ({len(c) - len(live)} skipped)\nTranscribed: {len(tx)}\nPre-pass: {len(pre)}\n"
-        f"In the book (review.csv): {len(inc)}\nWith metadata: {len(meta)}\nSpent: ${llm.Spend(project).total:.2f}")
+    edited = 0
+    for sid, row in inc.items():
+        st = sermon_text(project, sid, row) if project.meta(sid) else None
+        if st and book.edit_walk(project, sid, st[0])["text"] is not None:
+            edited += 1
+    return {"found": len(c), "skipped": len(c) - len(live), "transcribed": len(tx), "prepass": len(pre),
+            "included": len(inc), "edited": edited, "spent": llm.Spend(project).total}
+
+
+def status(project: Project, log=print) -> None:
+    n = counts(project)
+    log(f"Catalog: {n['found']} recordings ({n['skipped']} skipped)\nTranscribed: {n['transcribed']}\n"
+        f"Pre-pass: {n['prepass']}\nIn the book (review.csv): {n['included']}\nEdited: {n['edited']}\n"
+        f"Spent: ${n['spent']:.2f}")
+
+
+def save_review(project: Project, rows: list[dict]) -> None:
+    """Write review.csv as edited in the window."""
+    with open(project.root / "review.csv", "w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=REVIEW_COLS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(sorted(rows, key=lambda r: (r["date"], r["id"])))

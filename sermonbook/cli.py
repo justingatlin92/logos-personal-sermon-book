@@ -177,6 +177,9 @@ def _direct(args):
 
 
 def main(argv=None) -> int:
+    if not (sys.argv[1:] if argv is None else argv):   # no command: open the window
+        from .gui import main as gui_main
+        return gui_main()
     ap = argparse.ArgumentParser(prog="sermonbook", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-p", "--project", default=".", help="the book's folder (default: this folder)")
     ap.add_argument("--version", action="version", version=__version__)
