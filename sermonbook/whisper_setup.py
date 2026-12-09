@@ -6,6 +6,7 @@ Everything goes in one folder, %LOCALAPPDATA%\\sermon-book (Windows) or ~/.local
     cuda\\          NVIDIA's cuBLAS, cuDNN and NVRTC libraries, only on a computer with an NVIDIA card (about 1 GB
                    to download, 2 GB unpacked), taken from NVIDIA's packages on PyPI
     whisper.cpp\\   only when settings choose the whisper.cpp engine
+    deno\\          only for YouTube, when no JavaScript runtime yt-dlp can use is installed (about 40 MB)
     installed.json what is there, and whether the graphics card failed (then the CPU is used from then on)
 
 `cleanup()` removes it all; the next transcription downloads it again.
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -33,6 +35,8 @@ CUDA_WHEELS = {"nvidia-cublas-cu12": "12.9.2.10", "nvidia-cudnn-cu12": "9.28.1.4
 GGML_MODEL = "ggml-large-v3-turbo-q5_0.bin"
 GGML_URL = f"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{GGML_MODEL}"
 RELEASES = "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=10"
+# Deno, for YouTube: yt-dlp's solver for YouTube's JavaScript puzzle runs in it
+DENO_URL = "https://github.com/denoland/deno/releases/latest/download/"
 
 
 def tools_dir() -> Path:
@@ -203,6 +207,47 @@ def is_auto_gpu_cpp(exe: str) -> bool:
     return _state().get("cpp_cuda") == exe
 
 
+# --- A JavaScript runtime, for YouTube ---------------------------------------------------------------------------------
+
+def _deno_zip() -> str:
+    arm = platform.machine().lower() in ("arm64", "aarch64")
+    if os.name == "nt":
+        return "deno-x86_64-pc-windows-msvc.zip"   # Windows on ARM runs it emulated
+    if sys.platform == "darwin":
+        return f"deno-{'aarch64' if arm else 'x86_64'}-apple-darwin.zip"
+    return f"deno-{'aarch64' if arm else 'x86_64'}-unknown-linux-gnu.zip"
+
+
+_JS: dict = {}
+
+
+def js_runtimes(log=print) -> dict:
+    """yt-dlp's js_runtimes option: where its solver for YouTube's JavaScript puzzle can run. A runtime already on
+    the computer that yt-dlp accepts (Deno, Node, Bun or QuickJS, new enough) is used as it is; otherwise Deno is
+    downloaded, once, into deno/ (and again if a later yt-dlp needs a newer one)."""
+    if _JS:
+        return _JS
+    from yt_dlp.globals import supported_js_runtimes
+    found = next((n for n, cls in supported_js_runtimes.value.items() if (i := cls().info) and i.supported), None)
+    if found:
+        _JS[found] = {}
+        return _JS
+    d = tools_dir() / "deno"
+    exe = d / ("deno.exe" if os.name == "nt" else "deno")
+    info = supported_js_runtimes.value["deno"](path=str(exe)).info if exe.exists() else None
+    if not (info and info.supported):
+        log("Downloading Deno (about 40 MB) for YouTube's JavaScript puzzle; this happens once")
+        d.mkdir(exist_ok=True)
+        z = _download(DENO_URL + _deno_zip(), d / "deno.zip", "Deno", log)
+        with zipfile.ZipFile(z) as zf:
+            zf.extract(exe.name, d)
+        z.unlink()
+        if os.name != "nt":
+            exe.chmod(0o755)
+    _JS["deno"] = {"path": str(exe)}
+    return _JS
+
+
 # --- Clean up ------------------------------------------------------------------------------------------------------------
 
 def _size(p: Path) -> int:
@@ -213,15 +258,17 @@ def _size(p: Path) -> int:
 
 
 def downloads() -> list[tuple[str, Path, int]]:
-    """(what, folder, bytes) for everything downloaded for transcription."""
+    """(what, folder, bytes) for everything downloaded for transcription (and Deno, for YouTube)."""
     t = tools_dir()
-    out = [("Whisper models", t / "models"), ("NVIDIA CUDA libraries", t / "cuda"), ("whisper.cpp", t / "whisper.cpp")]
+    out = [("Whisper models", t / "models"), ("NVIDIA CUDA libraries", t / "cuda"), ("whisper.cpp", t / "whisper.cpp"),
+           ("Deno (for YouTube)", t / "deno")]
     return [(what, p, _size(p)) for what, p in out if p.exists() and _size(p)]
 
 
 def cleanup(log=print) -> int:
     """Remove every download; returns the bytes freed. The next transcription downloads what it needs again."""
     freed = 0
+    _JS.clear()
     for what, p, size in downloads():
         shutil.rmtree(p, ignore_errors=True)
         freed += size

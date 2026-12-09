@@ -236,7 +236,7 @@ From Whisper:
 Downloading from YouTube is also against YouTube's terms of service, and YouTube asks for a sign-in after a few dozen downloads. If you can, use your podcast feed or the original audio files instead. If you do use YouTube:
 
 - the tool waits 20 seconds between downloads (`youtube.pause` in settings.json);
-- it can use your browser's sign-in: `"youtube": {"cookies_from_browser": "firefox"}`. Signed in, YouTube sets a JavaScript puzzle before each download, and solving it needs [Deno](https://deno.com) or [Node.js](https://nodejs.org) on the computer (Bun or QuickJS work too). Without one, downloads fail with "Requested format is not available".
+- it can use your browser's sign-in: `"youtube": {"cookies_from_browser": "firefox"}`. Signed in, YouTube sets a JavaScript puzzle before each download. Solving it needs a JavaScript runtime: one already on the computer ([Deno](https://deno.com), [Node.js](https://nodejs.org), Bun or QuickJS) is used, and otherwise the tool downloads Deno (about 40 MB) the first time, into the same folder as Whisper. `sermonbook cleanup` removes it with the rest.
 
 ## A printed book
 

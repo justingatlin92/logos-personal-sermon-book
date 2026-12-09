@@ -147,15 +147,13 @@ def _download(url: str, dst: Path) -> Path:
     return dst
 
 
-# YouTube keeps a video's audio behind a JavaScript puzzle: always for a signed-in session (cookies_from_browser),
-# and for more videos over time without one. yt-dlp's solver (yt-dlp-ejs, which yt-dlp[default] installs) needs a
-# JavaScript runtime to run in; any of these that is on the computer will do (yt-dlp alone looks only for Deno).
-JS_RUNTIMES = {"deno": {}, "node": {}, "bun": {}, "quickjs": {}}
-
-
 def _ydl_opts(project: Project, **more) -> dict:
+    """YouTube keeps a video's audio behind a JavaScript puzzle: always for a signed-in session (cookies_from_browser),
+    and for more videos over time without one. yt-dlp's solver (yt-dlp-ejs, which yt-dlp[default] installs) runs in
+    a JavaScript runtime: the computer's own, or Deno downloaded once (whisper_setup.js_runtimes)."""
+    from . import whisper_setup
     yt = project.settings.get("youtube") or {}
-    o = {"quiet": True, "no_warnings": True, "js_runtimes": JS_RUNTIMES, **more}
+    o = {"quiet": True, "no_warnings": True, "js_runtimes": whisper_setup.js_runtimes(), **more}
     if yt.get("cookies_from_browser"):
         o["cookiesfrombrowser"] = (yt["cookies_from_browser"],)
     return o
@@ -195,7 +193,15 @@ def audio_file(project: Project, item: dict) -> Path:
         import yt_dlp
         opts = _ydl_opts(project, format="bestaudio[ext=m4a]/bestaudio", outtmpl=str(folder / f"{item['id']}.%(ext)s"))
         with yt_dlp.YoutubeDL(opts) as y:
-            info = y.extract_info(item["video"], download=True)
+            try:
+                info = y.extract_info(item["video"], download=True)
+            except yt_dlp.utils.DownloadError as e:
+                if "Requested format is not available" not in str(e):
+                    raise
+                # the puzzle went unsolved: YouTube has changed it since this yt-dlp was released
+                raise RuntimeError("YouTube didn't offer this video's audio, which usually means YouTube has changed "
+                                   "since this version was made. Update the program (from source: pip install -U "
+                                   "\"yt-dlp[default]\") and try again.") from None
             _keep_youtube_info(project, y.sanitize_info(info))
             return Path(y.prepare_filename(info))
     ext = Path(urllib.request.urlparse(item["url"]).path).suffix or ".mp3"
