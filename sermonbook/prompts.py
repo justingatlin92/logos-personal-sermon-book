@@ -128,10 +128,10 @@ def bio_system(pastor: str, church: str) -> str:
     return f"""You read an automatic transcript of a church service (speech-to-text, so expect misheard words) and collect facts for a short biography of the preacher, {who}, and a history of the church, to open a printed book of his sermons given as a gift.
 
 List every fact the transcript states about:
-- the preacher's own life, as he tells it or as someone introducing him says it: where he grew up, his parents and family, his wife and children, how he came to faith, his call to preach, schooling and training, jobs, military service, the churches and ministries he has served, places he has lived, and dates or ages that place these in time;
-- the church: its founding, its history, its buildings, its past pastors, missions it supports, and what it is like now.
+- the preacher's own life, as he tells it or as someone introducing him says it: where he grew up, his parents and family, his wife and children, how he came to faith, his call to preach, schooling and training, jobs, military service, the churches and ministries he has served, mission trips and mission work, churches he has helped start, places he has lived, and dates or ages that place these in time;
+- the church: its founding, its history, its buildings, its past pastors, its missions (the missionaries and ministries it supports, trips it has sent, churches it has started or helped start, with the countries and numbers given), and what it is like now.
 
-Only what is said. Never infer, guess or fill in: "I was saved at fifteen" is a fact; that he was raised in church is not, unless he says so. Skip illustrations about other people, Bible history, and opinions. If the transcript says nothing of this kind, return an empty list. Each fact:
+Only what is said. Never infer, guess or fill in: "I was saved at fifteen" is a fact; that he was raised in church is not, unless he says so. Keep "we" as it is said: "we started twelve churches in Kenya" is "He said they have started twelve churches in Kenya." Say whose work it was (his own, this church's, or a mission board's) only when the transcript makes that clear, and never turn a shared work into his own. Skip illustrations about other people, Bible history, and opinions. If the transcript says nothing of this kind, return an empty list. Each fact:
 - category: {", ".join(BIO_CATEGORIES)}.
 - statement: the fact in one plain sentence, in the third person, with names as spoken ("He was saved at fifteen at a youth camp in Ohio.").
 - quote: the words from the transcript that say it, copied exactly, at most 40 words.
