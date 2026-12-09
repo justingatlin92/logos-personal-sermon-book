@@ -11,9 +11,10 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import bible, book, captions, control, llm, prompts, textutil
+from . import bible, book, captions, control, llm, printbook, prompts, textutil
 from .project import Project, read_json, write_json
 
+BOOKS = ("logos", "print")   # what build can write: the Logos Personal Book, the print book
 DIRECT_MAX = 20   # this many requests or fewer are sent straight away; more go through the Batch API (half price)
 
 
@@ -384,12 +385,31 @@ def fmt(d: date) -> str:
     return f"{d.strftime('%B')} {d.day}, {d.year}"
 
 
-def build(project: Project, log=print) -> Path | None:
-    """The Logos Personal Book (.docx), preview.md and report.md."""
+def build(project: Project, log=print, books: list[str] | None = None, sample: int = 0,
+          use_word: bool = True) -> Path | None:
+    """The books chosen ("books" in settings.json, unless given), from one pass over the sermons, and report.md.
+    Returns the first book written. sample and use_word are for the print book (printbook.build_print)."""
+    books = list(books or project.settings.get("books") or ["logos"])
+    bad = [b for b in books if b not in BOOKS]
+    if bad:
+        raise SystemExit(f'Unknown book "{bad[0]}": "books" in settings.json takes {" and ".join(BOOKS)}')
     c = collect(project, log)
     if not c:
         return None
-    s, built, groups, report = project.settings, c["built"], c["groups"], c["report"]
+    project.path("output", "report.md").write_text(c["report"], encoding="utf-8")
+    outs = []
+    if "logos" in books:
+        outs.append(logos_book(project, c, log))
+    if "print" in books:
+        outs.append(printbook.build_print(project, c, use_word=use_word, sample=sample, log=log))
+        if "logos" not in books:
+            log(f"  report: {project.root / 'output' / 'report.md'}")
+    return next((o for o in outs if o), None)
+
+
+def logos_book(project: Project, c: dict, log=print) -> Path:
+    """The Logos Personal Book (.docx) and preview.md."""
+    s, built, groups = project.settings, c["built"], c["groups"]
     doc, preview = book.Docx(), ""
     for name, lst in groups.items():
         span = lst[0]["date"].strftime("%B %Y") + (f" – {lst[-1]['date'].strftime('%B %Y')}" if len(lst) > 1 else "")
@@ -421,7 +441,6 @@ def build(project: Project, log=print) -> Path | None:
     out = project.path("output", f"{name}.docx")
     size = doc.save(out)
     project.path("output", "preview.md").write_text(preview, encoding="utf-8")
-    project.path("output", "report.md").write_text(report, encoding="utf-8")
     log(f"{out.name}: {len(built)} sermons in {len(groups)} series, {size // 1024:,} KB\n"
         f"  {out}\n  preview: {project.root / 'output' / 'preview.md'}\n  report:  {project.root / 'output' / 'report.md'}\n"
         f"Spending so far: ${llm.Spend(project).total:.2f}")

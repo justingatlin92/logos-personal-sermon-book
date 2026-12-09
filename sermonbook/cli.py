@@ -15,7 +15,7 @@ import getpass
 import sys
 from pathlib import Path
 
-from . import __version__, pipeline, printbook, sources, transcribe
+from . import __version__, pipeline, sources, transcribe
 from .project import DEFAULTS, KEYS, Project, get_key, set_key
 
 
@@ -172,14 +172,12 @@ def cmd_edit(args):
 
 
 def cmd_build(args):
-    pipeline.build(_project(args))
+    books = [b for b in pipeline.BOOKS if getattr(args, b)] or None   # none named: "books" in settings.json
+    pipeline.build(_project(args), books=books, sample=args.sample, use_word=not args.no_word)
 
 
 def cmd_print(args):
-    p = _project(args)
-    c = pipeline.collect(p)
-    if c:
-        printbook.build_print(p, c, use_word=not args.no_word, sample=args.sample)
+    pipeline.build(_project(args), books=["print"], sample=args.sample, use_word=not args.no_word)
 
 
 def cmd_captions(args):
@@ -255,12 +253,18 @@ def main(argv=None) -> int:
 
     for name, fn, h in (("scan", cmd_scan, "find recordings in the sources"),
                         ("review", cmd_review, "write review.csv (what goes in the book)"),
-                        ("build", cmd_build, "build the .docx (no API calls)"),
                         ("captions", cmd_captions, "write caption files for the edited sermons"),
                         ("status", cmd_status, "how far along the book is")):
         sub.add_parser(name, help=h).set_defaults(fn=fn)
 
-    x = sub.add_parser("print", help="build the print book (.docx, and its PDF through Word) for a paperback (no API calls)")
+    x = sub.add_parser("build", help='build the books in "books" in settings.json (no API calls)')
+    x.add_argument("--logos", action="store_true", help="the Logos Personal Book (with --print: both)")
+    x.add_argument("--print", action="store_true", help="the print book")
+    x.add_argument("--sample", type=int, default=0, help="print book: only the first N sermons, to try the layout")
+    x.add_argument("--no-word", action="store_true", help="print book: don't open Word to fill in page numbers and make the PDF")
+    x.set_defaults(fn=cmd_build)
+
+    x = sub.add_parser("print", help="build the print book only (.docx, and its PDF through Word); same as build --print")
     x.add_argument("--sample", type=int, default=0, help="only the first N sermons, to try the layout")
     x.add_argument("--no-word", action="store_true", help="don't open Word to fill in page numbers and make the PDF")
     x.set_defaults(fn=cmd_print)

@@ -107,8 +107,8 @@ You can run each step on its own:
 | `prepass` | finds where the sermon starts and ends in the service, its main passage, its title, and whether it is a sermon at all | yes, about $0.001 a sermon |
 | `review` | writes **review.csv**: what goes in the book | no |
 | `edit` | punctuates and paragraphs each sermon, with the checks, and gets its metadata | yes |
-| `build` | writes the .docx, preview and report | no |
-| `print` | writes a paperback edition: `output\<title> (print).docx`, and its PDF through Word | no |
+| `build` | writes the books chosen in settings.json (`books`): the Logos .docx and preview, the print book, or both; and the report | no |
+| `print` | writes the print book only (`build --print`) | no |
 | `captions` | writes `captions\<id>.srt` and `.vtt` | no |
 | `status` | how far along the book is | no |
 | `cleanup` | lists, then with `--yes` removes, the Whisper downloads and the book's downloaded audio | no |
@@ -142,7 +142,9 @@ Save the file and run `edit` and `build` again. Your changes are kept when new r
 - `min_minutes`: shorter recordings are skipped.
 - `translation`: see below.
 - `whisper`: see below.
+- `print`: see [A printed book](#a-printed-book).
 - `budget`.
+- `books`: what `build` writes: `["logos"]` (the default), `["print"]` or both. See [A printed book](#a-printed-book).
 
 ### Series (optional series.txt)
 
@@ -237,7 +239,7 @@ Downloading from YouTube is also against YouTube's terms of service, and YouTube
 
 ## A printed book
 
-`sermonbook print` sets the same sermons for a paperback, laid out for Amazon KDP. It has no Bible milestones, no Logos table and no links. Instead it has:
+The print book sets the same sermons for a paperback, laid out for Amazon KDP. To build it with every `build` (and `run`), set `"books": ["logos", "print"]` in settings.json; the default is the Logos book alone. Both books come from one pass over the sermons, so the quotations are checked once. `build --print` or `sermonbook print` builds only the print book, `build --logos --print` both, whatever the settings say. It has no Bible milestones, no Logos table and no links. Instead it has:
 
 - a title page, a copyright page with the translation's Scripture notice, and a contents page;
 - a part-title page for each series, and each sermon on a new page under its passage, service and date;

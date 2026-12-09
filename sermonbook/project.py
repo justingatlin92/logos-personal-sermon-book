@@ -52,6 +52,7 @@ DEFAULTS = {
         "keep_audio": False,
     },
     "sources": [],
+    "books": ["logos"],                    # what build writes: "logos" (the Personal Book) and/or "print"
     "print": {                             # the print book (sermonbook print)
         "trim": "6x9",                     # inches: 5x8 | 5.25x8 | 5.5x8.5 | 6x9
         "font": "Palatino Linotype",       # installed, and allowed to be embedded in a PDF
