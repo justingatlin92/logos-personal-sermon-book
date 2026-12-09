@@ -124,7 +124,8 @@ def _send(project: Project, reqs: list[llm.Req], handle, direct: bool | None, lo
 # --- Pre-pass ---------------------------------------------------------------------------------------------------------
 
 def _pre_requests(project: Project) -> tuple[list[llm.Req], float]:
-    """Pre-pass requests for every transcript that has none yet, and their cost at batch prices."""
+    """Pre-pass requests for every transcript that has none yet, and their cost at batch prices. A book with a
+    print book also gets its biography notes here, in the same batch (see _bio_requests)."""
     s, reqs, est = project.settings, [], 0.0
     for sid, item in project.catalog.items():
         t = project.transcript(sid)
@@ -134,6 +135,25 @@ def _pre_requests(project: Project) -> tuple[list[llm.Req], float]:
         reqs.append(llm.Req(f"p{len(reqs)}", prompts.PRE_SYSTEM, user, s["model"], "low", 4000, prompts.pre_schema(),
                             {"kind": "pre", "id": sid}))
         est += llm.estimate(s["model"], len(user) + len(prompts.PRE_SYSTEM), 400)
+    if "print" in (s.get("books") or []):
+        bio, bio_est = _bio_requests(project)
+        reqs, est = reqs + bio, est + bio_est
+    return reqs, est
+
+
+def _bio_requests(project: Project) -> tuple[list[llm.Req], float]:
+    """Biography notes: for every transcript without them, the facts it states about the preacher's life and the
+    church (prompts.bio_system). A request of its own, so the pre-pass prompt is unchanged."""
+    s, reqs, est = project.settings, [], 0.0
+    system = prompts.bio_system(s["pastor"], s["church"])
+    for sid, item in project.catalog.items():
+        t = project.transcript(sid)
+        if item.get("skip") or not t or not t.get("text") or (project.root / "bio" / f"{sid}.json").exists():
+            continue
+        user = prompts.bio_user(item, t["text"])
+        reqs.append(llm.Req(f"b{len(reqs)}", system, user, s["model"], "low", 6000, prompts.bio_schema(),
+                            {"kind": "bio", "id": sid}))
+        est += llm.estimate(s["model"], len(user) + len(system), 500)
     return reqs, est
 
 
@@ -217,6 +237,8 @@ def results(project: Project, log=print):
             write_json(project.path("pre", f"{sid}.json"), data)
         elif kind == "meta" and isinstance(data, dict) and "title" in data:
             _store_meta(project, sid, data)
+        elif kind == "bio" and isinstance(data, dict) and isinstance(data.get("facts"), list):
+            write_json(project.path("bio", f"{sid}.json"), data)
 
     return handle
 
@@ -445,6 +467,100 @@ def logos_book(project: Project, c: dict, log=print) -> Path:
         f"  {out}\n  preview: {project.root / 'output' / 'preview.md'}\n  report:  {project.root / 'output' / 'report.md'}\n"
         f"Spending so far: ${llm.Spend(project).total:.2f}")
     return out
+
+
+# --- Biography (print books) ------------------------------------------------------------------------------------------
+
+BIO_HEADS = {"upbringing": "Upbringing", "family": "Family", "faith": "Coming to faith",
+             "calling_and_training": "Call and training", "work_and_ministry": "Work and ministry",
+             "church_history": "The church: its history", "church_today": "The church today", "other": "Other"}
+
+
+def bio_facts(project: Project) -> list[dict]:
+    """Every fact collected, in date order, with its sermon: {sid, date, title, category, statement, quote, when,
+    speaker, sensitive}. Facts about the preacher's life come only from his own sermons (not a guest's);
+    facts about the church come from any service."""
+    s, catalog, rows = project.settings, project.catalog, read_review(project)
+    out = []
+    for f in sorted((project.root / "bio").glob("*.json")):
+        sid = f.stem
+        item, pre, meta = catalog.get(sid), project.pre(sid) or {}, project.meta(sid) or {}
+        if not item or item.get("skip"):
+            continue
+        row = rows.get(sid, {})
+        heard = (row.get("speaker") or "").strip() or meta.get("speaker", "")
+        his = (pre.get("service_type") != "guest_or_missionary" and book.speaker(heard, s["pastor"]) == s["pastor"])
+        title = (row.get("title") or "").strip() or meta.get("title") or textutil.display_title(book.sermon_title(item, pre))
+        for x in (read_json(f) or {}).get("facts") or []:
+            if x.get("category", "").startswith("church") or his:
+                out.append({"sid": sid, "date": book.service_date(item, s), "title": title, **x})
+    out.sort(key=lambda x: (list(BIO_HEADS).index(x.get("category", "other")) if x.get("category") in BIO_HEADS else 99,
+                            x["date"], x["sid"]))
+    return out
+
+
+def bio_notes(project: Project, facts: list[dict]) -> Path:
+    """output/biography-notes.md: every fact, under its heading, with the sermon and the words it came from."""
+    s = project.settings
+    md = (f"# Biography notes: {s['pastor']}" + (f" and {s['church']}" if s["church"] else "") + "\n\n"
+          f"{len(facts)} facts from {len({x['sid'] for x in facts})} sermons, for writing the book's opening chapter. "
+          "Each gives the sermon it came from and the words it is based on (speech-to-text, so names and numbers may "
+          "be misheard). ⚠ marks what a family might not want printed; the draft leaves those out. "
+          "\"Said by someone else\" is an introduction or a testimony, not the preacher himself.\n")
+    head = None
+    for x in facts:
+        if x.get("category") != head:
+            head = x.get("category")
+            md += f"\n## {BIO_HEADS.get(head, head)}\n\n"
+        md += (f"- {'⚠ ' if x.get('sensitive') else ''}{x['statement']}" + (f" *({x['when']})*" if x.get("when") else "")
+               + f"  \n  “{x['quote']}”" + (" (said by someone else)" if x.get("speaker") == "someone_else" else "")
+               + f" — *{x['title']}*, {fmt(x['date'])}\n")
+    out = project.path("output", "biography-notes.md")
+    out.write_text(md, encoding="utf-8")
+    return out
+
+
+def biography(project: Project, budget: float, draft: bool = False, estimate_only: bool = False,
+              direct: bool | None = None, log=print) -> None:
+    """Collect the biography notes (paid, about as much as the pre-pass) for transcripts that lack them, write
+    output/biography-notes.md, and with draft, have the model write output/biography-draft.md from them (one
+    call). The book prints biography.md in the book's folder: a copy of the draft that you have edited."""
+    handle = results(project, log)
+    reqs, est = _bio_requests(project)
+    if reqs:
+        send_direct, cost = _price(len(reqs), est, direct)
+        log(f"Biography notes: {len(reqs)} transcripts, about {money(cost)}" + (" (sent directly)" if send_direct else " at batch prices"))
+        if estimate_only or not _budget_ok(project, cost, budget, log):
+            return
+        _send(project, reqs, handle, send_direct, log)
+    facts = bio_facts(project)
+    notes = bio_notes(project, facts)
+    log(f"{notes.name}: {len(facts)} facts ({sum(bool(x.get('sensitive')) for x in facts)} marked private)\n  {notes}")
+    if not draft:
+        return
+    keep = [x for x in facts if not x.get("sensitive")]
+    if not keep:
+        log("Nothing to draft from.")
+        return
+    s = project.settings
+    system = prompts.bio_draft_system(s["pastor"], s["church"])
+    user = "\n".join(f"[{x['date'].isoformat()}] ({BIO_HEADS.get(x.get('category'), 'Other')}) {x['statement']}"
+                     + (f" (when: {x['when']})" if x.get("when") else "")
+                     + (" (said by someone else)" if x.get("speaker") == "someone_else" else "") for x in keep)
+    cost = llm.estimate(s["model"], len(system) + len(user), 2500, batch=False)
+    log(f"Drafting the biography from {len(keep)} facts: about {money(cost)}")
+    if estimate_only or not _budget_ok(project, cost, budget, log):
+        return
+    out = project.path("output", "biography-draft.md")
+
+    def store(tag, res):
+        if res is not None and res.text.strip():
+            out.write_text(res.text.strip() + "\n", encoding="utf-8")
+
+    llm.run_direct(project, [llm.Req("bio-draft", system, user, s["model"], "medium", 6000, None, {"kind": "bio-draft"})], store)
+    if out.exists():
+        log(f"{out.name}: {out}\n  Edit it and save it as biography.md in the book's folder ({project.root}); "
+            "the print book opens with biography.md. [check] marks what to verify.")
 
 
 # --- Captions ---------------------------------------------------------------------------------------------------------

@@ -328,6 +328,8 @@ def styles(ps: dict, l: Layout) -> str:
             + st("Heading1", "heading 1", '<w:keepNext/><w:spacing w:before="0" w:after="360" w:line="480" w:lineRule="exact"/>'
                  '<w:ind w:firstLine="0"/><w:jc w:val="center"/><w:outlineLvl w:val="0"/>',
                  '<w:smallCaps/><w:spacing w:val="20"/><w:sz w:val="36"/>', nxt="PartInfo", extra="<w:qFormat/>")
+            + st("BioHead", "Biography Heading", '<w:keepNext/><w:spacing w:before="360" w:after="120"/><w:ind w:firstLine="0"/>'
+                 '<w:jc w:val="center"/>', '<w:smallCaps/><w:spacing w:val="10"/>', nxt="FirstPara")
             + st("PartInfo", "Part Info", '<w:ind w:firstLine="0"/><w:jc w:val="center"/>', "<w:i/>")
             + st("Heading2", "heading 2", '<w:keepNext/><w:keepLines/><w:suppressAutoHyphens/>'
                  '<w:spacing w:before="1080" w:after="160" w:line="400" w:lineRule="exact"/>'
@@ -387,15 +389,38 @@ def words_per_page(l: Layout, size: float) -> float:
 
 def estimate_pages(built: list[dict], groups: dict, l: Layout, size: float) -> int:
     wpp = words_per_page(l, size)
-    pages = 6 + (2 * len(groups) if len(groups) > 1 else 0)
+    pages = 8 + (2 * len(groups) if len(groups) > 1 else 0)
     for b in built:
         words = sum(len(p["text"].split()) for p in b["paras"])
         pages += math.ceil(words / wpp + 0.3)
     return pages + 4 + math.ceil(len(built) / 6)
 
 
+def inline(text: str) -> str:
+    """Runs for a line of the biography: *italics* kept, printer's quotes."""
+    return "".join(run(smart_quotes(part[1:-1]), "<w:i/>") if part.startswith("*") and part.endswith("*") and len(part) > 2
+                   else run(smart_quotes(part)) for part in re.split(r"(\*[^*\n]+\*)", text) if part)
+
+
+def biography_parts(md: str, pastor: str) -> tuple[str, list[tuple[str, str]]]:
+    """biography.md -> (chapter title, [(kind, text)]) with kind "head" (## line) or "para". The first "# " line
+    is the title; paragraphs are separated by blank lines."""
+    title, out = f"About {pastor}" if pastor else "About the Preacher", []
+    for block in re.split(r"\n\s*\n", md.strip()):
+        block = " ".join(line.strip() for line in block.splitlines()).strip()
+        if not block:
+            continue
+        if block.startswith("# "):
+            title = block[2:].strip()
+        elif block.startswith("## "):
+            out.append(("head", block[3:].strip()))
+        else:
+            out.append(("para", block))
+    return title, out
+
+
 def compose(built: list[dict], groups: dict, settings: dict, layout: Layout, alias: dict, drop: set,
-            tr_abbrev: str) -> tuple[PrintDoc, dict]:
+            tr_abbrev: str, bio: str = "") -> tuple[PrintDoc, dict]:
     s, ps = settings, settings["print"]
     doc, l = PrintDoc(layout, ps), layout
     stats = {"verses": set(), "quote_words": 0, "words": 0, "scripture_entries": 0, "subjects": 0}
@@ -423,11 +448,27 @@ def compose(built: list[dict], groups: dict, settings: dict, layout: Layout, ali
     doc.body.append(para(field('TOC \\o "1-2" \\z', "Update the fields (F9) to fill in the contents."), "TOC2"))
     doc.end_section(l.sect("oddPage", *BLANK, title_pg=False, fmt="lowerRoman"))
 
+    # the biography (biography.md), as the first chapter
+    numbered = False
+    if bio.strip():
+        title, blocks = biography_parts(bio, s["pastor"])
+        doc.body.append(para(run(smart_quotes(title)), "Heading1"))
+        style = "FirstPara"
+        for kind, text in blocks:
+            if kind == "head":
+                doc.body.append(para(inline(text), "BioHead"))
+                style = "FirstPara"
+            else:
+                doc.body.append(para(inline(text), style))
+                style = ""
+        doc.end_section(l.sect("oddPage", *BACK, page_start=1))
+        numbered = True
+
     # sermons, a part-title page per series (when there is more than one)
     scripture: dict[Key, list] = defaultdict(list)   # key -> [(order, start bm, end bm or None)]
     ranges: list[tuple[str, str]] = []
     parts = len(groups) > 1
-    order, numbered = 0, False
+    order = 0
     for name, lst in groups.items():
         if parts:
             doc.body.append(para(run(name), "Heading1"))
@@ -483,8 +524,9 @@ def compose(built: list[dict], groups: dict, settings: dict, layout: Layout, ali
                     style = ""
             if not paras_:
                 ranges.append((start, start))
-            first_of_series = parts and i == 0
-            doc.end_section(l.sect("oddPage" if first_of_series or not numbered else "nextPage", *SERMON,
+            # a right-hand page for the first sermon of a series (after its part-title page) and of the book
+            recto = (parts and i == 0) or order == 0
+            doc.end_section(l.sect("oddPage" if recto else "nextPage", *SERMON,
                                    page_start=None if numbered else 1))
             numbered = True
             order += 1
@@ -590,6 +632,8 @@ def build_print(project: Project, collected: dict, use_word: bool = True, sample
         built = [b for v in groups.values() for b in v]   # book order: series, then date
     alias, drop = topic_rules(project)
     tr = project.translation()
+    bio_file = project.root / "biography.md"
+    bio = bio_file.read_text(encoding="utf-8") if bio_file.exists() else ""
     name = re.sub(r'[<>:"/\\|?*]+', "", s["book_title"]).strip() or "Sermons"
     docx, pdf = project.path("output", f"{name} (print).docx"), project.path("output", f"{name} (print).pdf")
     word = use_word and word_available()
@@ -597,7 +641,7 @@ def build_print(project: Project, collected: dict, use_word: bool = True, sample
     pages = estimate_pages(built, groups, Layout(ps["trim"], 300), float(ps["size"]))
     for attempt in range(3):
         layout = Layout(ps["trim"], pages)
-        doc, stats = compose(built, groups, s, layout, alias, drop, tr.abbrev)
+        doc, stats = compose(built, groups, s, layout, alias, drop, tr.abbrev, bio)
         if not word:
             doc.save(docx, s["book_title"], update_on_open=True)
             break
@@ -623,6 +667,8 @@ def build_print(project: Project, collected: dict, use_word: bool = True, sample
     else:
         log("  Word isn't available here, so the page numbers aren't filled in yet. Open the file in Word and answer "
             "Yes to updating its fields, then save it as PDF (File > Save As > PDF, Options: \"PDF/A compliant\").")
+    log(f"  Opening chapter: {bio_file.name}" if bio else
+        "  No biography.md in the book's folder, so no opening chapter: run sermonbook bio --draft for a draft to edit")
     verses, limit = len(stats["verses"]), VERSE_LIMIT.get(tr.abbrev)
     share = stats["quote_words"] / max(1, stats["words"])
     if limit:

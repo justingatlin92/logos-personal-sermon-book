@@ -70,3 +70,49 @@ def test_compose_writes_valid_word_xml(tmp_path):
     # John 15:1-8 (main of the first; its 15:1 quote is inside it), Psalm 1, Romans 8:28, and John 15:1 (quoted in the second)
     assert stats["scripture_entries"] == 4
     assert b'w:updateFields' in z.read("word/settings.xml")
+
+
+def test_biography_parts():
+    md = "# About Todd Haneline\n\nHe grew up in *Ohio*.\nHe was saved at 15.\n\n## The church\n\nIt began in 2001 [check]."
+    title, blocks = printbook.biography_parts(md, "Todd Haneline")
+    assert title == "About Todd Haneline"
+    assert blocks == [("para", "He grew up in *Ohio*. He was saved at 15."), ("head", "The church"),
+                      ("para", "It began in 2001 [check].")]
+    assert '<w:i/></w:rPr><w:t xml:space="preserve">Ohio' in printbook.inline("He grew up in *Ohio*.")
+
+
+def test_compose_opens_with_the_biography():
+    s = {**DEFAULTS, "book_title": "T", "pastor": "Todd Haneline", "church": "Restoration Hill"}
+    b = {"id": "a", "title": "Go Love", "date": date(2026, 5, 3), "series": "", "passages": [], "topics": [],
+         "occasions": [], "speaker": "Todd Haneline", "service": "", "paras": [{"type": "text", "text": "Amen."}]}
+    doc, _ = printbook.compose([b], {"Other sermons": [b]}, s, printbook.Layout("6x9", 200), {}, set(), "NLT",
+                               "# About Todd\n\nHe was saved at 15.")
+    body = "".join(doc.body)
+    assert body.index("About Todd") < body.index("Go Love")
+    assert body.count('w:start="1"') == 1   # page 1 is the biography's first page, not the first sermon's
+
+
+def test_bio_notes_keep_his_life_and_any_church_history(tmp_path):
+    import json
+    from sermonbook import pipeline
+    from sermonbook.project import Project
+    (tmp_path / "settings.json").write_text(json.dumps({"pastor": "Todd Haneline", "church": "Restoration Hill"}))
+    (tmp_path / "sermons.json").write_text(json.dumps({
+        "a": {"id": "a", "title": "Go Love", "date": "2026-05-03", "source": "feed"},
+        "g": {"id": "g", "title": "Missions Night", "date": "2026-05-10", "source": "feed"}}))
+    (tmp_path / "pre").mkdir()
+    for sid, kind in (("a", "sermon"), ("g", "guest_or_missionary")):
+        (tmp_path / "pre" / f"{sid}.json").write_text(json.dumps({"service_type": kind}))
+    fact = {"quote": "q", "when": "", "speaker": "preacher", "sensitive": False}
+    (tmp_path / "bio").mkdir()
+    (tmp_path / "bio" / "a.json").write_text(json.dumps({"facts": [
+        {**fact, "category": "faith", "statement": "He was saved at 15."},
+        {**fact, "category": "family", "statement": "His father drank.", "sensitive": True}]}))
+    (tmp_path / "bio" / "g.json").write_text(json.dumps({"facts": [
+        {**fact, "category": "upbringing", "statement": "The missionary grew up in Peru."},
+        {**fact, "category": "church_history", "statement": "The church began in 2001."}]}))
+    p = Project(tmp_path)
+    facts = pipeline.bio_facts(p)   # a guest's life story is left out; his church history is kept
+    assert [x["statement"] for x in facts] == ["His father drank.", "He was saved at 15.", "The church began in 2001."]
+    md = pipeline.bio_notes(p, facts).read_text(encoding="utf-8")
+    assert "⚠ His father drank." in md and "## Coming to faith" in md and "Peru" not in md

@@ -147,9 +147,15 @@ def _download(url: str, dst: Path) -> Path:
     return dst
 
 
+# YouTube keeps a video's audio behind a JavaScript puzzle: always for a signed-in session (cookies_from_browser),
+# and for more videos over time without one. yt-dlp's solver (yt-dlp-ejs, which yt-dlp[default] installs) needs a
+# JavaScript runtime to run in; any of these that is on the computer will do (yt-dlp alone looks only for Deno).
+JS_RUNTIMES = {"deno": {}, "node": {}, "bun": {}, "quickjs": {}}
+
+
 def _ydl_opts(project: Project, **more) -> dict:
     yt = project.settings.get("youtube") or {}
-    o = {"quiet": True, "no_warnings": True, **more}
+    o = {"quiet": True, "no_warnings": True, "js_runtimes": JS_RUNTIMES, **more}
     if yt.get("cookies_from_browser"):
         o["cookiesfrombrowser"] = (yt["cookies_from_browser"],)
     return o

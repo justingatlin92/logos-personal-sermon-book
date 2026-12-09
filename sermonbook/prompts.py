@@ -115,3 +115,62 @@ def meta_schema(services: list[str], occasions: list[str]) -> dict:
 def meta_user(title: str, when: str, passages: list[str], church: str, text: str) -> str:
     return (f"Given title: {title}\n{when}\nMain passage: " + ("; ".join(passages) or "unknown")
             + f"\nChurch: {church}\n\nTranscript:\n{text}")
+
+
+# --- Biography notes (print books only; a separate request, so the pre-pass prompt stays as it was) ------------------
+
+BIO_CATEGORIES = ["upbringing", "family", "faith", "calling_and_training", "work_and_ministry", "church_history",
+                  "church_today", "other"]
+
+
+def bio_system(pastor: str, church: str) -> str:
+    who = f"{pastor}, of {church}" if church else pastor
+    return f"""You read an automatic transcript of a church service (speech-to-text, so expect misheard words) and collect facts for a short biography of the preacher, {who}, and a history of the church, to open a printed book of his sermons given as a gift.
+
+List every fact the transcript states about:
+- the preacher's own life, as he tells it or as someone introducing him says it: where he grew up, his parents and family, his wife and children, how he came to faith, his call to preach, schooling and training, jobs, military service, the churches and ministries he has served, places he has lived, and dates or ages that place these in time;
+- the church: its founding, its history, its buildings, its past pastors, missions it supports, and what it is like now.
+
+Only what is said. Never infer, guess or fill in: "I was saved at fifteen" is a fact; that he was raised in church is not, unless he says so. Skip illustrations about other people, Bible history, and opinions. If the transcript says nothing of this kind, return an empty list. Each fact:
+- category: {", ".join(BIO_CATEGORIES)}.
+- statement: the fact in one plain sentence, in the third person, with names as spoken ("He was saved at fifteen at a youth camp in Ohio.").
+- quote: the words from the transcript that say it, copied exactly, at most 40 words.
+- when: any year, age or date the transcript gives for it (e.g. "1998", "age 15", "20 years ago"); otherwise "".
+- speaker: "preacher" if the preacher says it, "someone_else" if another person does (an introduction, a testimony).
+- sensitive: true for anything a family might not want printed: illness, addiction, divorce, money trouble, conflict in a church, other people's private matters, or anything said in confidence."""
+
+
+def bio_schema() -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "facts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "category": {"type": "string", "enum": BIO_CATEGORIES},
+                        "statement": {"type": "string"},
+                        "quote": {"type": "string"},
+                        "when": {"type": "string"},
+                        "speaker": {"type": "string", "enum": ["preacher", "someone_else"]},
+                        "sensitive": {"type": "boolean"},
+                    },
+                    "required": ["category", "statement", "quote", "when", "speaker", "sensitive"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["facts"],
+        "additionalProperties": False,
+    }
+
+
+def bio_user(item: dict, text: str) -> str:
+    return f"Title: {item['title']}\nDate: {item.get('date', '')[:10]}\n\nTranscript:\n{text}"
+
+
+def bio_draft_system(pastor: str, church: str) -> str:
+    return f"""You write the opening chapter of a printed book of sermons by {pastor}{f", of {church}" if church else ""}, to be given as a gift to him and his church. You are given facts collected from his sermons, each with the date of the sermon it came from.
+
+Write a warm, plain biography of about 600 to 1,200 words in two parts, each under a heading line starting with "## ": first his life (upbringing, family, faith, calling, ministry), then the church (its history and what it is like now). Leave a part out if there are no facts for it. Write in the third person, in the past tense for his history. Use only the facts given: never add a detail, date, place, name or feeling they don't state, and never praise beyond what they support. Where facts conflict or a misheard word seems likely (speech-to-text), choose the likelier reading and put [check] after it. Put a fact said only once with an uncertain name or date in too, with [check]. The first line is the chapter's title, starting with "# " (for example "# About {pastor}"). Output only the chapter, in plain paragraphs separated by blank lines; *italics* are allowed, nothing else."""

@@ -180,6 +180,11 @@ def cmd_print(args):
     pipeline.build(_project(args), books=["print"], sample=args.sample, use_word=not args.no_word)
 
 
+def cmd_bio(args):
+    p = _project(args)
+    pipeline.biography(p, _budget(p, args), draft=args.draft, estimate_only=args.estimate, direct=_direct(args))
+
+
 def cmd_captions(args):
     pipeline.make_captions(_project(args))
 
@@ -274,12 +279,16 @@ def main(argv=None) -> int:
     x.set_defaults(fn=cmd_transcribe)
 
     for name, fn, h in (("prepass", cmd_prepass, "find each sermon's start, end and passage (paid)"),
+                        ("bio", cmd_bio, "print book: collect what the sermons say about the preacher and the church "
+                                         "into biography-notes.md; --draft writes a biography to edit (paid)"),
                         ("edit", cmd_edit, "edit the sermons and get their metadata (paid)"),
                         ("run", cmd_run, "every step, start to finish")):
         x = sub.add_parser(name, help=h)
         x.add_argument("--budget", type=float, help="stop before total spending passes this many US dollars")
         if name != "run":
             x.add_argument("--estimate", action="store_true", help="show the cost only")
+        if name == "bio":
+            x.add_argument("--draft", action="store_true", help="also write output/biography-draft.md from the notes")
         g = x.add_mutually_exclusive_group()
         g.add_argument("--direct", action="store_true", help="send requests now (full price)")
         g.add_argument("--batch", action="store_true", help="use the Batch API (half price, can take hours)")

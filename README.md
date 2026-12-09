@@ -107,6 +107,7 @@ You can run each step on its own:
 | `prepass` | finds where the sermon starts and ends in the service, its main passage, its title, and whether it is a sermon at all | yes, about $0.001 a sermon |
 | `review` | writes **review.csv**: what goes in the book | no |
 | `edit` | punctuates and paragraphs each sermon, with the checks, and gets its metadata | yes |
+| `bio` | print book: notes on the preacher's life and the church (`biography-notes.md`); `--draft` writes a biography to edit | yes, about $0.001 a sermon |
 | `build` | writes the books chosen in settings.json (`books`): the Logos .docx and preview, the print book, or both; and the report | no |
 | `print` | writes the print book only (`build --print`) | no |
 | `captions` | writes `captions\<id>.srt` and `.vtt` | no |
@@ -235,7 +236,7 @@ From Whisper:
 Downloading from YouTube is also against YouTube's terms of service, and YouTube asks for a sign-in after a few dozen downloads. If you can, use your podcast feed or the original audio files instead. If you do use YouTube:
 
 - the tool waits 20 seconds between downloads (`youtube.pause` in settings.json);
-- it can use your browser's sign-in: `"youtube": {"cookies_from_browser": "firefox"}`.
+- it can use your browser's sign-in: `"youtube": {"cookies_from_browser": "firefox"}`. Signed in, YouTube sets a JavaScript puzzle before each download, and solving it needs [Deno](https://deno.com) or [Node.js](https://nodejs.org) on the computer (Bun or QuickJS work too). Without one, downloads fail with "Requested format is not available".
 
 ## A printed book
 
@@ -256,6 +257,21 @@ If Word is installed (Windows), the tool opens the book in Word to fill in the p
   - `font` and `size`. The font must allow embedding; Palatino Linotype, the default, comes with Windows;
   - `copyright`, `copyright_year`, `scripture_notice` and `isbn`, for the copyright page.
 - **topics.txt** (optional) tightens the subject index. `alias: Assurance => Assurance of salvation` merges one topic into another, and `drop: Christian living` leaves a topic out.
+
+### An opening chapter about the preacher
+
+A printed book made as a gift can open with a short biography of the preacher and a history of the church, drawn from what the sermons say.
+
+1. **Notes.** When `books` includes `print`, the pre-pass also asks, for each recording, what it says about the preacher's life and about the church. It goes in the same batch, for about as much again as the pre-pass, roughly a tenth of a cent a sermon. The pre-pass's own question is unchanged. For a book that already had its pre-pass, `sermonbook bio` asks for the notes on its own.
+   - A guest preacher's life story is left out; what a guest says about the church is kept.
+   - Introductions by someone else count.
+2. **`sermonbook bio`** writes `output\biography-notes.md`: every fact under a heading (upbringing, family, coming to faith, call and training, work and ministry, the church's history, the church today). Each fact gives the sermon and date, and the words it came from.
+   - ⚠ marks anything a family might not want printed: illness, addiction, divorce, money trouble, church conflict, other people's private matters.
+3. **`sermonbook bio --draft`** also writes `output\biography-draft.md`: about 600 to 1,200 words, from the facts not marked ⚠. It is one call, costing well under a cent. It uses only the facts, and `[check]` marks a likely misheard name or date.
+4. **Edit the draft**, using the notes, and save it as `biography.md` in the book's folder. The print book opens with it, on page 1 and in the contents.
+   - Its first line, `# About …`, is the chapter's title.
+   - `## ` lines are headings, and `*italics*` are kept.
+   - The tool never writes `biography.md` itself, so your edits are never overwritten.
 
 The build says how many verses of the translation the book quotes. The ESV, NIV, NLT and NASB may be quoted up to 500 verses without written permission, as long as they make up less than a quarter of the book. Check the publisher's current terms before you print.
 
