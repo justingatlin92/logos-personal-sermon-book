@@ -20,7 +20,7 @@ import zipfile
 from pathlib import Path
 
 from . import control
-from .project import Project, write_json
+from .project import Project, read_json, write_json
 from .textutil import php_trim
 
 _WS = re.compile(r"[ \t\n\r\f\v]+")
@@ -155,14 +155,29 @@ def _ydl_opts(project: Project, **more) -> dict:
     return o
 
 
-def youtube_info(project: Project, vid: str) -> dict:
+def youtube_info(project: Project, vid: str, fresh: bool = False) -> dict:
+    """What YouTube says about a video: kept in youtube/{id}.json when the audio was downloaded, else asked now.
+    fresh: always ask (the caption links aren't kept)."""
+    kept = None if fresh else read_json(project.root / "youtube" / f"{vid}.json")
+    if kept:
+        return kept
     import yt_dlp
     with yt_dlp.YoutubeDL(_ydl_opts(project, skip_download=True)) as y:
         return y.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
 
 
+_YT_KEEP = ("id", "title", "description", "upload_date", "timestamp", "release_timestamp", "duration", "channel",
+            "uploader", "webpage_url", "chapters", "tags", "live_status")
+
+
+def _keep_youtube_info(project: Project, info: dict) -> None:
+    """Keep the download's own answer (title, description, upload time, chapters), so it is never asked again."""
+    write_json(project.path("youtube", f"{info['id']}.json"),
+               {k: info[k] for k in _YT_KEEP if info.get(k) is not None})
+
+
 def audio_file(project: Project, item: dict) -> Path:
-    """The recording on disk: a local file, or a download into audio/."""
+    """The recording on disk: a local file, or a download into audio/ (a YouTube video's details into youtube/)."""
     if item.get("path"):
         return Path(item["path"])
     have = list((project.root / "audio").glob(f"{item['id']}.*"))
@@ -175,6 +190,7 @@ def audio_file(project: Project, item: dict) -> Path:
         opts = _ydl_opts(project, format="bestaudio[ext=m4a]/bestaudio", outtmpl=str(folder / f"{item['id']}.%(ext)s"))
         with yt_dlp.YoutubeDL(opts) as y:
             info = y.extract_info(item["video"], download=True)
+            _keep_youtube_info(project, y.sanitize_info(info))
             return Path(y.prepare_filename(info))
     ext = Path(urllib.request.urlparse(item["url"]).path).suffix or ".mp3"
     return _download(item["url"], folder / f"{item['id']}{ext}")
@@ -269,7 +285,7 @@ def transcribe_one(project: Project, item: dict) -> dict:
     if item["source"] == "transcripts":
         return read_file(Path(item["path"]))
     if item["source"] == "youtube" and item.get("mode") == "captions":
-        info = youtube_info(project, item["id"])
+        info = youtube_info(project, item["id"], fresh=True)
         subs = info.get("subtitles") or {}
         auto = info.get("automatic_captions") or {}
         pick = next((subs[k] for k in subs if k.startswith("en")), None) or auto.get("en-orig") or auto.get("en")
@@ -282,8 +298,8 @@ def transcribe_one(project: Project, item: dict) -> dict:
     w = s["whisper"]
     if w["engine"] == "none":
         raise RuntimeError("whisper is turned off (whisper.engine = none)")
+    audio = audio_file(project, item)   # a YouTube download keeps the video's details too: one request, not two
     info = youtube_info(project, item["id"]) if item["source"] == "youtube" else None
-    audio = audio_file(project, item)
     t0 = time.time()
     segs = whisper_cpp(audio, w) if w["engine"] == "whisper.cpp" else faster_whisper(audio, w)
     out = {"kind": "whisper", "engine": w["engine"], "model": Path(w.get("model") or "").name,
