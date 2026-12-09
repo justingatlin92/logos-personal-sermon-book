@@ -108,6 +108,7 @@ You can run each step on its own:
 | `review` | writes **review.csv**: what goes in the book | no |
 | `edit` | punctuates and paragraphs each sermon, with the checks, and gets its metadata | yes |
 | `build` | writes the .docx, preview and report | no |
+| `print` | writes a paperback edition: `output\<title> (print).docx`, and its PDF through Word | no |
 | `captions` | writes `captions\<id>.srt` and `.vtt` | no |
 | `status` | how far along the book is | no |
 | `cleanup` | lists, then with `--yes` removes, the Whisper downloads and the book's downloaded audio | no |
@@ -233,6 +234,28 @@ Downloading from YouTube is also against YouTube's terms of service, and YouTube
 
 - the tool waits 20 seconds between downloads (`youtube.pause` in settings.json);
 - it can use your browser's sign-in: `"youtube": {"cookies_from_browser": "firefox"}`.
+
+## A printed book
+
+`sermonbook print` sets the same sermons for a paperback, laid out for Amazon KDP. It has no Bible milestones, no Logos table and no links. Instead it has:
+
+- a title page, a copyright page with the translation's Scripture notice, and a contents page;
+- a part-title page for each series, and each sermon on a new page under its passage, service and date;
+- running heads: the book's title on left-hand pages, the sermon's title on right-hand pages;
+- two indexes by page number:
+  - **Scripture**, in Bible order. It lists each sermon's passage, with its page range in bold, and every passage quoted or named elsewhere. A verse inside the sermon's own passage isn't listed again.
+  - **Subjects**: the sermons' topics and occasions, each with its sermons' page ranges.
+
+If Word is installed (Windows), the tool opens the book in Word to fill in the page numbers. It then saves `output\<title> (print).pdf` with its fonts embedded, ready to upload to KDP. KDP's least inside margin grows with the page count, so if the book comes out longer than estimated, it is laid out again with a wider margin. Without Word, open the `.docx`, answer Yes to updating its fields, and save it as PDF (Options: "PDF/A compliant", which embeds the fonts).
+
+- `--sample 8` builds only the first 8 sermons, to try the layout quickly.
+- `print` in settings.json:
+  - `trim`: `5x8`, `5.25x8`, `5.5x8.5` or `6x9` (inches);
+  - `font` and `size`. The font must allow embedding; Palatino Linotype, the default, comes with Windows;
+  - `copyright`, `copyright_year`, `scripture_notice` and `isbn`, for the copyright page.
+- **topics.txt** (optional) tightens the subject index. `alias: Assurance => Assurance of salvation` merges one topic into another, and `drop: Christian living` leaves a topic out.
+
+The build says how many verses of the translation the book quotes. The ESV, NIV, NLT and NASB may be quoted up to 500 verses without written permission, as long as they make up less than a quarter of the book. Check the publisher's current terms before you print.
 
 ## Captions
 

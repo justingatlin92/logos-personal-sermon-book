@@ -52,6 +52,15 @@ DEFAULTS = {
         "keep_audio": False,
     },
     "sources": [],
+    "print": {                             # the print book (sermonbook print)
+        "trim": "6x9",                     # inches: 5x8 | 5.25x8 | 5.5x8.5 | 6x9
+        "font": "Palatino Linotype",       # installed, and allowed to be embedded in a PDF
+        "size": 10.5,                      # points
+        "copyright": "",                   # blank: "Copyright © {year} {pastor}. All rights reserved."
+        "copyright_year": "",              # blank: the year of the last sermon
+        "scripture_notice": "",            # blank: the translation's own notice
+        "isbn": "",
+    },
 }
 
 

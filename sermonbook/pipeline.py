@@ -300,7 +300,9 @@ def _tag_list(s: str) -> list[str]:
     return [t.strip() for t in re.split(r"[;,]", s or "") if t.strip()]
 
 
-def build(project: Project, log=print) -> Path | None:
+def collect(project: Project, log=print) -> dict | None:
+    """Every included sermon that is edited, ready for a book: {built, groups, report}; None when there are none.
+    Quotations are checked here (answers kept in quote-checks.json). Shared by the Logos book and the print book."""
     s, catalog = project.settings, project.catalog
     tr, rules = project.translation(), book.series_rules(project)
     built, report, not_ready, unchecked = [], f"# {s['book_title']}\n\n", 0, 0
@@ -330,7 +332,9 @@ def build(project: Project, log=print) -> Path | None:
             tags.append(series)
         built.append({"id": sid, "item": item, "title": title, "date": day, "series": series or "Other sermons",
                       "passages": passages, "topics": meta.get("topics") or [], "speaker": speaker,
-                      "venue": item.get("church") or s["church"], "paras": paras, "tags": tags})
+                      "venue": item.get("church") or s["church"], "paras": paras, "tags": tags,
+                      "service": meta.get("service", ""), "occasions": list(meta.get("occasions") or []),
+                      "quotes": quotes})
         t = project.transcript(sid)
         report += (f"## {title}\n\n- **Id:** {sid}; given title \"{item['title']}\"\n"
                    f"- **Date:** {day.isoformat()}; **Series:** {series or '—'}; **Speaker:** {speaker}\n"
@@ -373,10 +377,19 @@ def build(project: Project, log=print) -> Path | None:
     groups: dict[str, list[dict]] = {}
     for b in built:
         groups.setdefault(b["series"], []).append(b)
+    return {"built": built, "groups": groups, "report": report}
 
-    def fmt(d: date) -> str:
-        return f"{d.strftime('%B')} {d.day}, {d.year}"
 
+def fmt(d: date) -> str:
+    return f"{d.strftime('%B')} {d.day}, {d.year}"
+
+
+def build(project: Project, log=print) -> Path | None:
+    """The Logos Personal Book (.docx), preview.md and report.md."""
+    c = collect(project, log)
+    if not c:
+        return None
+    s, built, groups, report = project.settings, c["built"], c["groups"], c["report"]
     doc, preview = book.Docx(), ""
     for name, lst in groups.items():
         span = lst[0]["date"].strftime("%B %Y") + (f" – {lst[-1]['date'].strftime('%B %Y')}" if len(lst) > 1 else "")
